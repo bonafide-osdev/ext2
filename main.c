@@ -58,13 +58,13 @@ void entry(void){
 			if(((ext2_superblock *)buffer)->s_magic == ext2_superblock_magic){
 				send_ipc(sender, 1, NULL, 0, NULL, 0);
 			}else{
-				printf("ext2: 0x%x != magic (0xEF53)\n", (int)((ext2_superblock *)buffer)->s_magic);
+				dprintf("ext2: 0x%x != magic (0xEF53)\n", (int)((ext2_superblock *)buffer)->s_magic);
 				send_ipc(sender, 0, NULL, 0, NULL, 0);
 			}
 			free(buffer);
 			
 		}else{
-			printf("ext2: unknown IPC code 0x%x\n", (int)code);
+			dprintf("ext2: unknown IPC code 0x%x\n", (int)code);
 		}
 	}
 }
