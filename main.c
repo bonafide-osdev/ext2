@@ -43,11 +43,11 @@ void entry(void){
 	vfs = get_vfs();
 	
 	char name[16] = "ext2";
-	send_ipc(vfs, 0xfe, name, sizeof(name), NULL, 0);  //let vfs know we exist
+	send_ipc(vfs, CODE_vfs_add_fs, name, sizeof(name), NULL, 0);  //let vfs know we exist
 	
 	while(1){
 		receive_ipc(&sender, &code, &request, sizeof(detectfs_request), NULL, 0);
-		if(code == 0xff){
+		if(code == CODE_vfs_detect_fs){
 			u32 lba = 2;
 			
 			char *buffer = (char *) malloc(1024);
