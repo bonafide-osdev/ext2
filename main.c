@@ -37,6 +37,7 @@ void entry(void){
 	u32 code;
 	thread_num sender;
 	detectfs_request request;
+	char temp[16];
 	
 	set_ipc_name("FS-EXT2");
 	
@@ -51,7 +52,15 @@ void entry(void){
 			u32 lba = 2;
 			
 			char *buffer = (char *) malloc(1024);
-			
+			if (request.device_handler.pid == INVALID_PID || request.device_handler.tid == INVALID_TID)
+			{
+				dprintf("Invalid device handler!\n");
+				send_ipc(sender, 0, NULL, 0, NULL, 0);
+				free(buffer);
+				continue;
+			}
+			get_thread_name(request.device_handler, temp, sizeof(temp));
+			dprintf("Sending request %i to: %s\n", (int)request.readcode, temp);
 			send_ipc(request.device_handler, request.readcode, &lba, 4, NULL, 0);
 			receive_ipc_from(request.device_handler, &code, buffer, 512, NULL, 0);
 			
@@ -61,7 +70,6 @@ void entry(void){
 			}else{
 				dprintf("ext2: 0x%x != magic (0xEF53)\n", (int)((ext2_superblock *)buffer)->s_magic);
 				send_ipc(sender, 0, NULL, 0, NULL, 0);
-				dprintf("FS not found, and so indicated\n");
 			}
 			free(buffer);
 			
