@@ -2,7 +2,7 @@
 #include "diag.h"
 #include "os.h"
 #include "malloc.h"
-#include "vfs.h"
+#include "uvfs.h"
 
 #define ext2_superblock_magic 0xEF53
 
