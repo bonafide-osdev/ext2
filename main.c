@@ -42,8 +42,8 @@ void entry(void){
 	
 	vfs = get_vfs();
 	
-	char name[16] = "ext2";
-	send_ipc(vfs, CODE_vfs_add_fs, name, sizeof(name), NULL, 0);  //let vfs know we exist
+	char name[] = "ext2";
+	send_ipc(vfs, CODE_vfs_add_fs, name, sizeof(name), NULL, 0);  //let vfs know we exist (i wouldnt send it something its not meant to know)
 	
 	while(1){
 		receive_ipc(&sender, &code, &request, sizeof(detectfs_request), NULL, 0);
