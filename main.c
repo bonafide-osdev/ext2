@@ -57,9 +57,11 @@ void entry(void){
 			
 			if(((ext2_superblock *)buffer)->s_magic == ext2_superblock_magic){
 				send_ipc(sender, 1, NULL, 0, NULL, 0);
+				dprintf("FS found and response sent\n");
 			}else{
 				dprintf("ext2: 0x%x != magic (0xEF53)\n", (int)((ext2_superblock *)buffer)->s_magic);
 				send_ipc(sender, 0, NULL, 0, NULL, 0);
+				dprintf("FS not found, and so indicated\n");
 			}
 			free(buffer);
 			
