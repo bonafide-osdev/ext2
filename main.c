@@ -37,7 +37,6 @@ void entry(void){
 	u32 code;
 	thread_num sender;
 	detectfs_request request;
-	char temp[16];
 	
 	set_ipc_name("FS-EXT2");
 	
@@ -59,14 +58,11 @@ void entry(void){
 				free(buffer);
 				continue;
 			}
-			get_thread_name(request.device_handler, temp, sizeof(temp));
-			dprintf("Sending request %i to: %s\n", (int)request.readcode, temp);
 			send_ipc(request.device_handler, request.readcode, &lba, 4, NULL, 0);
 			receive_ipc_from(request.device_handler, &code, buffer, 512, NULL, 0);
 			
 			if(((ext2_superblock *)buffer)->s_magic == ext2_superblock_magic){
 				send_ipc(sender, 1, NULL, 0, NULL, 0);
-				dprintf("FS found and response sent\n");
 			}else{
 				dprintf("ext2: 0x%x != magic (0xEF53)\n", (int)((ext2_superblock *)buffer)->s_magic);
 				send_ipc(sender, 0, NULL, 0, NULL, 0);
