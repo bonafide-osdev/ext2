@@ -35,7 +35,7 @@ typedef struct{
 static thread_num vfs;
 
 // (the device driver answers with code 1 when it has read the sectors)
-static bool disk_read(char *buffer, thread_num device_handler, u32 did, u32 sector, u32 numsects){
+static bool disk_read(char *buffer, thread_num device_handler, u32 did, unsigned long long sector, u32 numsects){
 
 	u32						code;
 	struct block_request	diskrequest;
