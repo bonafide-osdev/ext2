@@ -36,13 +36,15 @@ static thread_num vfs;
 
 // (the device driver answers with code 1 when it has read the sectors)
 static bool disk_read(char *buffer, thread_num device_handler, u32 did, u32 sector, u32 numsects){
-	u32 code;
 
-	struct block_request diskrequest;
-	diskrequest.did = did;
-	diskrequest.sector = sector;
+	u32						code;
+	struct block_request	diskrequest;
+
+	diskrequest.did      = did;
+	diskrequest.sector   = sector;
 	diskrequest.nbsector = numsects;
-	
+	diskrequest.buffer   = buffer;	/* (only meaningful to a driver in the same process) */
+
 	send_ipc(device_handler, CODE_disk_read, &diskrequest, sizeof(struct block_request), NULL, 0);
 
 	receive_ipc_from(device_handler, &code, buffer, (numsects * 512), NULL, 0);
