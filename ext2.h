@@ -8,6 +8,7 @@
 /* Debug symbols */
 #define DEBUG_EXT2_IPC
 #define DEBUG_EXT2_READ_SUPER
+#define DEBUG_EXT2_GET_GROUP_DESC
 
 
 
@@ -78,31 +79,31 @@
 
 
 struct ext2_superblock_t {		/* 1024 bytes */
-	u32 inodes_count;				/* Inodes count */
-	u32 blocks_count;				/* Blocks count */
-	u32 r_blocks_count;			/* Reserved blocks count */
-	u32 free_blocks_count;		/* Free blocks count */
-	u32 free_inodes_count;		/* Free inodes count */
-	u32 first_data_block;		/* First Data Block */
-	u32 log_block_size;			/* Block size */
-	u32 log_frag_size;			/* Fragment size */
-	u32 blocks_per_group;		/* # Blocks per group */
-	u32 frags_per_group;			/* # Fragments per group */
-	u32 inodes_per_group;		/* # Inodes per group */
-	u32 mtime;						/* Mount time */
-	u32 wtime;						/* Write time */
-	u16 mnt_count;					/* Mount count */
-	u16 max_mnt_count;			/* Maximal mount count */
-	u16 magic;						/* Magic signature */
-	u16 state;						/* File system state */
-	u16 errors;						/* Behaviour when detecting errors */
-	u16 minor_rev_level;			/* minor revision level */
-	u32 lastcheck;					/* time of last check */
-	u32 checkinterval;			/* max. time between checks */
-	u32 creator_os;				/* OS */
-	u32 rev_level;					/* Revision level */
-	u16 def_resuid;				/* Default uid for reserved blocks */
-	u16 def_resgid;				/* Default gid for reserved blocks */
+	u32 inodes_count;						/* Inodes count */
+	u32 blocks_count;						/* Blocks count */
+	u32 r_blocks_count;					/* Reserved blocks count */
+	u32 free_blocks_count;				/* Free blocks count */
+	u32 free_inodes_count;				/* Free inodes count */
+	u32 first_data_block;				/* First Data Block */
+	u32 log_block_size;					/* Block size */
+	u32 log_frag_size;					/* Fragment size */
+	u32 blocks_per_group;				/* # Blocks per group */
+	u32 frags_per_group;					/* # Fragments per group */
+	u32 inodes_per_group;				/* # Inodes per group */
+	u32 mtime;								/* Mount time */
+	u32 wtime;								/* Write time */
+	u16 mnt_count;							/* Mount count */
+	u16 max_mnt_count;					/* Maximal mount count */
+	u16 magic;								/* Magic signature */
+	u16 state;								/* File system state */
+	u16 errors;								/* Behaviour when detecting errors */
+	u16 minor_rev_level;					/* minor revision level */
+	u32 lastcheck;							/* time of last check */
+	u32 checkinterval;					/* max. time between checks */
+	u32 creator_os;						/* OS */
+	u32 rev_level;							/* Revision level */
+	u16 def_resuid;						/* Default uid for reserved blocks */
+	u16 def_resgid;						/* Default gid for reserved blocks */
 	/*
 	 * These fields are for EXT2_DYNAMIC_REV superblocks only.
 	 *
@@ -116,18 +117,32 @@ struct ext2_superblock_t {		/* 1024 bytes */
 	 * feature set, it must abort and not try to meddle with
 	 * things it doesn't understand...
 	 */
-	u32 first_inode;					/* First non-reserved inode */
-	u16 inode_size;					/* size of inode structure */
-	u16 block_group_nr;				/* block group # of this superblock */
-	u32 feature_compat;				/* compatible feature set */
-	u32 feature_incompat;			/* incompatible feature set */
-	u32 feature_ro_compat;			/* readonly-compatible feature set */
-	u8  uuid[16];						/* 128-bit uuid for volume */
-	u8  volume_name[16];				/* volume name */
-	u8  last_mounted[64];			/* directory where last mounted */
-	u32 algorithm_usage_bitmap;	/* For compression */
+	u32 first_inode;						/* First non-reserved inode */
+	u16 inode_size;						/* size of inode structure */
+	u16 block_group_nr;					/* block group # of this superblock */
+	u32 feature_compat;					/* compatible feature set */
+	u32 feature_incompat;				/* incompatible feature set */
+	u32 feature_ro_compat;				/* readonly-compatible feature set */
+	u8  uuid[16];							/* 128-bit uuid for volume */
+	u8  volume_name[16];					/* volume name */
+	u8  last_mounted[64];				/* directory where last mounted */
+	u32 algorithm_usage_bitmap;		/* For compression */
 	u32 reserved[205];
 };
+
+
+
+
+
+struct superblock_t {
+	struct ext2_superblock_t	*real_sb;
+	u32								inodes_per_block;
+	u32								groups_count;
+	u32								desc_per_block;
+	struct superblock_t			*next;
+	struct superblock_t			*prev;
+};
+
 
 
 
@@ -189,7 +204,9 @@ struct ext2_dir_entry_t {
 
 
 
-struct ext2_superblock_t *ext2_read_super (detectfs_request	*request);
+struct superblock_t *ext2_read_super (detectfs_request *request);
+void ext2_free_super (struct superblock_t *sb);
+struct ext2_group_desc_t *ext2_get_group_desc (struct superblock_t *sb, u32 block_group);
 
 bool disk_read(char *buffer, thread_num device_handler, u32 did, unsigned long long sector, u32 numsects);
 

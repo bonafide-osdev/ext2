@@ -35,7 +35,7 @@ void entry(void) {
 	u32							code;
 	thread_num					sender;
 	detectfs_request			request;
-	struct ext2_superblock_t	*superblock;
+	struct superblock_t		*superblock;
 	static char					name[] = "ext2";
 
 
@@ -62,7 +62,7 @@ void entry(void) {
 					/* (the vfs waits for the answer: 1 when it is ext2) */
 					superblock = ext2_read_super(&request);
 					send_ipc(sender, superblock ? 1 : 0, NULL, 0, NULL, 0);
-					free(superblock);
+					ext2_free_super(superblock);
 				}
 				break;
 
