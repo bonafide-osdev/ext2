@@ -47,6 +47,8 @@ static bool disk_read(char *buffer, thread_num device_handler, u32 did, unsigned
 
 	send_ipc(device_handler, CODE_disk_read, &diskrequest, sizeof(struct block_request), NULL, 0);
 
+	// (the reply can come from any of the driver's threads)
+	device_handler.tid = INVALID_TID;
 	receive_ipc_from(device_handler, &code, buffer, (numsects * 512), NULL, 0);
 	
 	return code == 1;
@@ -74,7 +76,7 @@ void entry(void){
 			} else { // someone forgot to do this and FS-EXT2 crashed
 				
 				// the superblock is 1024 bytes in: sector 2
-				if(!disk_read(buffer, request.device_handler, request.did, 2, 1)){
+				if(!disk_read(buffer, request.device_handler, request.did, 2, 2)){
 					dprintf("ext2: couldn't read the superblock\n");
 					send_ipc(sender, 0, NULL, 0, NULL, 0);
 				}else if(((ext2_superblock *)buffer)->s_magic == ext2_superblock_magic){
