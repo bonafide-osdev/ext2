@@ -65,7 +65,6 @@ void entry(void){
 	while(1){
 		receive_ipc(&sender, &code, &request, sizeof(detectfs_request), NULL, 0);
 		if(code == CODE_vfs_detect_fs){
-			
 			char *buffer = (char *) malloc(1024);
 			if (request.device_handler.pid == INVALID_PID || request.device_handler.tid == INVALID_TID){
 				dprintf("Invalid device handler!\n");
