@@ -12,8 +12,8 @@ static thread_num vfs;
 // (the device driver answers with code 1 when it has read the sectors)
 bool disk_read(char *buffer, thread_num device_handler, u32 did, unsigned long long sector, u32 numsects) {
 
-	u32						code;
-	struct block_request	diskrequest;
+	u32 code;
+	struct block_request diskrequest;
 
 	diskrequest.did      = did;
 	diskrequest.sector   = sector;
