@@ -72,6 +72,7 @@ void entry(void) {
 					dprintf("ext2: unknown IPC code 0x%x\n", (unsigned)code);
 					printf_bochs("ext2: unknown IPC code 0x%x\n", (unsigned)code);
 				#endif
+				send_ipc(sender, 0, NULL, 0, NULL, 0);
 				break;
 		}
 

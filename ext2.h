@@ -7,6 +7,9 @@
 
 /* Debug symbols */
 #define DEBUG_EXT2_IPC
+#define DEBUG_EXT2_READ_SUPER
+
+
 
 
 /* File system states */
