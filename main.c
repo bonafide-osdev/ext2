@@ -3,6 +3,7 @@
 #include "os.h"
 #include "malloc.h"
 #include "uvfs.h"
+#include "block.h"
 
 #define ext2_superblock_magic 0xEF53
 
@@ -33,6 +34,22 @@ typedef struct{
 
 static thread_num vfs;
 
+// (the device driver answers with code 1 when it has read the sectors)
+static bool disk_read(char *buffer, thread_num device_handler, u32 did, u32 sector, u32 numsects){
+	u32 code;
+
+	struct block_request diskrequest;
+	diskrequest.did = did;
+	diskrequest.sector = sector;
+	diskrequest.nbsector = numsects;
+	
+	send_ipc(device_handler, CODE_disk_read, &diskrequest, sizeof(struct block_request), NULL, 0);
+
+	receive_ipc_from(device_handler, &code, buffer, (numsects * 512), NULL, 0);
+	
+	return code == 1;
+}
+
 void entry(void){
 	u32 code;
 	thread_num sender;
@@ -48,24 +65,23 @@ void entry(void){
 	while(1){
 		receive_ipc(&sender, &code, &request, sizeof(detectfs_request), NULL, 0);
 		if(code == CODE_vfs_detect_fs){
-			u32 lba = 2;
 			
 			char *buffer = (char *) malloc(1024);
-			if (request.device_handler.pid == INVALID_PID || request.device_handler.tid == INVALID_TID)
-			{
+			if (request.device_handler.pid == INVALID_PID || request.device_handler.tid == INVALID_TID){
 				dprintf("Invalid device handler!\n");
 				send_ipc(sender, 0, NULL, 0, NULL, 0);
-				free(buffer);
-				continue;
-			}
-			send_ipc(request.device_handler, request.readcode, &lba, 4, NULL, 0);
-			receive_ipc_from(request.device_handler, &code, buffer, 512, NULL, 0);
-			
-			if(((ext2_superblock *)buffer)->s_magic == ext2_superblock_magic){
-				send_ipc(sender, 1, NULL, 0, NULL, 0);
-			}else{
-				dprintf("ext2: 0x%x != magic (0xEF53)\n", (int)((ext2_superblock *)buffer)->s_magic);
-				send_ipc(sender, 0, NULL, 0, NULL, 0);
+			} else { // someone forgot to do this and FS-EXT2 crashed
+				
+				// the superblock is 1024 bytes in: sector 2
+				if(!disk_read(buffer, request.device_handler, request.did, 2, 1)){
+					dprintf("ext2: couldn't read the superblock\n");
+					send_ipc(sender, 0, NULL, 0, NULL, 0);
+				}else if(((ext2_superblock *)buffer)->s_magic == ext2_superblock_magic){
+					send_ipc(sender, 1, NULL, 0, NULL, 0);
+				}else{
+					dprintf("ext2: 0x%x != magic (0xEF53)\n", (int)((ext2_superblock *)buffer)->s_magic);
+					send_ipc(sender, 0, NULL, 0, NULL, 0);
+				}
 			}
 			free(buffer);
 			
