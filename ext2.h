@@ -2,7 +2,7 @@
 #define EXT2_H
 
 #include "types.h"
-#include "uvfs.h"
+#include "vfs/vfs.h"
 
 
 /* Debug symbols */

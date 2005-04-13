@@ -2,7 +2,7 @@
 #include "diag.h"
 #include "os.h"
 #include "malloc.h"
-#include "uvfs.h"
+#include "vfs/vfs.h"
 #include "block.h"
 #include "ext2.h"
 
