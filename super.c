@@ -37,7 +37,7 @@ struct ext2_group_desc_t *ext2_group_desc;
  *
  * OUTPUT : - Pointer to a valid ext2 superblock or NULL
  */
-struct superblock_t *ext2_read_super (detectfs_request *request) {
+struct superblock_t *ext2_read_super (device_details_t *request) {
 
 	unsigned							blocksize, db_count;
 	struct superblock_t			*superblock;
@@ -58,7 +58,7 @@ struct superblock_t *ext2_read_super (detectfs_request *request) {
 	}
 
 	/* (the superblock is 1024 bytes in: sectors 2 and 3) */
-	if (!disk_read((char *)ext2_superblock, request->device_handler, request->did, 2, 2)) {
+	if (!disk_read((char *)ext2_superblock, request->handler, request->did, 2, 2)) {
 		printf_bochs("ext2_read_super: cannot read superblock\n");
 		goto on_error;
 	}

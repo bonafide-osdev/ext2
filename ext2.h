@@ -204,7 +204,7 @@ struct ext2_dir_entry_t {
 
 
 
-struct superblock_t *ext2_read_super (detectfs_request *request);
+struct superblock_t *ext2_read_super (device_details_t *request);
 void ext2_free_super (struct superblock_t *sb);
 struct ext2_group_desc_t *ext2_get_group_desc (struct superblock_t *sb, u32 block_group);
 

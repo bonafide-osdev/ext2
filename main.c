@@ -34,7 +34,7 @@ bool disk_read(char *buffer, thread_num device_handler, u32 did, unsigned long l
 void entry(void) {
 	u32							code;
 	thread_num					sender;
-	detectfs_request			request;
+	device_details_t			request;
 	struct superblock_t		*superblock;
 	static char					name[] = "ext2";
 
@@ -48,12 +48,12 @@ void entry(void) {
 
 	while (1) {
 
-		receive_ipc(&sender, &code, &request, sizeof(detectfs_request), NULL, 0);
+		receive_ipc(&sender, &code, &request, sizeof(device_details_t), NULL, 0);
 
 		switch (code) {
 
 			case CODE_vfs_detect_fs:
-				if (request.device_handler.pid == INVALID_PID || request.device_handler.tid == INVALID_TID) {
+				if (request.handler.pid == INVALID_PID || request.handler.tid == INVALID_TID) {
 					dprintf("EXT2: CODE_vfs_detect_fs: Invalid device handler!\n");
 					printf_bochs("EXT2: CODE_vfs_detect_fs: Invalid device handler!\n");
 					send_ipc(sender, 0, NULL, 0, NULL, 0);
