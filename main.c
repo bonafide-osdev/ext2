@@ -44,7 +44,7 @@ void entry(void) {
 	vfs = get_vfs();
 
 	/* let vfs know we exist (i wouldn't send it something its not meant to know) */
-	send_ipc(vfs, CODE_vfs_add_fs, name, sizeof(name), NULL, 0);
+	send_ipc(vfs, VFS_dev_add_fs, name, sizeof(name), NULL, 0);
 
 	while (1) {
 
@@ -52,10 +52,10 @@ void entry(void) {
 
 		switch (code) {
 
-			case CODE_vfs_detect_fs:
+			case VFS_dev_detect_fs:
 				if (request.handler.pid == INVALID_PID || request.handler.tid == INVALID_TID) {
-					dprintf("EXT2: CODE_vfs_detect_fs: Invalid device handler!\n");
-					printf_bochs("EXT2: CODE_vfs_detect_fs: Invalid device handler!\n");
+					dprintf("EXT2: VFS_dev_detect_fs: Invalid device handler!\n");
+					printf_bochs("EXT2: VFS_dev_detect_fs: Invalid device handler!\n");
 					send_ipc(sender, 0, NULL, 0, NULL, 0);
 				}
 				else {
