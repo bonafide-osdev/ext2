@@ -18,6 +18,7 @@
 #include "vfs/vfs.h"
 #include "block.h"
 #include "ext2.h"
+#include "diskio.h"
 
 
 
@@ -52,7 +53,7 @@ struct superblock_t *ext2_read_super (device_details_t *request) {
 
 	superblock = malloc(sizeof(struct superblock_t));
 	if (!superblock) {
-		free(ext2_superblock);
+		free(ext2_superblock);	/* (svn r717 took this out, leaking it) */
 		printf_bochs("ext2_read_super: not enough memory to allocate 'superblock'\n");
 		return NULL;
 	}

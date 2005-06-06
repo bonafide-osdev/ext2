@@ -208,8 +208,6 @@ struct superblock_t *ext2_read_super (device_details_t *request);
 void ext2_free_super (struct superblock_t *sb);
 struct ext2_group_desc_t *ext2_get_group_desc (struct superblock_t *sb, u32 block_group);
 
-bool disk_read(char *buffer, thread_num device_handler, u32 did, unsigned long long sector, u32 numsects);
-
 _Static_assert(sizeof(struct ext2_superblock_t) == 1024, "the superblock is 1024 bytes");
 _Static_assert(sizeof(struct ext2_inode_t) == 128, "an inode is 128 bytes");
 _Static_assert(sizeof(struct ext2_group_desc_t) == 32, "a group descriptor is 32 bytes");
