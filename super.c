@@ -18,8 +18,6 @@
 #include "vfs/vfs.h"
 #include "block.h"
 #include "ext2.h"
-#include "diskio.h"
-
 
 
 /* Global variables */
