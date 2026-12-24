@@ -1,238 +1,205 @@
-/*
- * fs/ext2/super.c	Version 0.0		Mar 21, 2005
- *
- * Written by Gregory 'GaLi' Cavelier
- *
- *
- * EXT2 superblock routines and important functions
- *
- *
- * NOTE: parts of this code are adapted from Linux
- */
+//              ---- super.c ----
+// this source code (making up part of the EXT2 driver)
+// is copyright 2008 ScottNZ LTD, ALL RIGHTS RESERVED
+// this code is covered by the BGL (BFOS Global License)
 
+#include "stdio.h"
+#include "stdlib.h"
+#include "string.h"
+#include "time.h"
 
-#include "types.h"
-#include "diag.h"
-#include "os.h"
-#include "malloc.h"
-#include "vfs/vfs.h"
-#include "block.h"
 #include "ext2.h"
 
-
-/* Global variables */
-
-/* (the group descriptors of the last superblock read) */
-struct ext2_group_desc_t *ext2_group_desc;
-
-
-
-/* ext2_read_super
- *
- * Reads an Ext2 superblock and checks if it's valid
- *
- *
- * INPUT  : - None
- *
- * OUTPUT : - Pointer to a valid ext2 superblock or NULL
- */
-struct superblock_t *ext2_read_super (device_details_t *request) {
-
-	unsigned							blocksize, db_count;
-	struct superblock_t			*superblock;
-	struct ext2_superblock_t	*ext2_superblock;
-
-
-	ext2_superblock = malloc(sizeof(struct ext2_superblock_t));
-	if (!ext2_superblock) {
-		printf_bochs("ext2_read_super: not enough memory to allocate 'ext2_superblock'\n");
-		return NULL;
+// Can we use it at all ?
+static bool check_super(const ext2_super *s, const fs_disk *disk){
+	if(s->magic != EXT2_MAGIC){
+		return false;
 	}
-
-	superblock = malloc(sizeof(struct superblock_t));
-	if (!superblock) {
-		free(ext2_superblock);	/* (svn r717 took this out, leaking it) */
-		printf_bochs("ext2_read_super: not enough memory to allocate 'superblock'\n");
-		return NULL;
+	if(s->rev_level > REV_DYNAMIC || (s->rev_level == REV_DYNAMIC && (s->feature_incompat & ~INCOMPAT_FILETYPE) != 0)){
+		// (this is what ext3 has if it wasn't finished with properly, and ext4 always has)
+		printf("EXT2: it has something that we don't know (0x%x)\n", (unsigned)s->feature_incompat);
+		return false;
 	}
-
-	/* (the superblock is 1024 bytes in: sectors 2 and 3) */
-	if (!disk_read((char *)ext2_superblock, request->handler, request->did, 2, 2)) {
-		printf_bochs("ext2_read_super: cannot read superblock\n");
-		goto on_error;
+	const u32 inode_size = (s->rev_level == REV_OLD) ? OLD_INODE_SIZE : s->inode_size;
+	if(s->log_block_size > 2 || (1024u << s->log_block_size) % disk->block_size != 0){
+		printf("EXT2: can't use blocks of that size\n");
+		return false;
 	}
-
-	/* Check if 'superblock' is valid */
-	if (ext2_superblock->magic != EXT2_SUPER_MAGIC) {
-		printf_bochs("ext2_read_super: Bad magic number (0x%x)\n", (unsigned)ext2_superblock->magic);
-		goto on_error;
+	const u32 block_size = 1024u << s->log_block_size;
+	if(s->log_frag_size != s->log_block_size || s->first_data_block != (block_size == 1024 ? 1 : 0)
+	   || s->blocks_per_group == 0 || s->blocks_per_group > block_size * 8 || s->inodes_per_group == 0
+	   || s->inodes_per_group > block_size * 8 || inode_size < OLD_INODE_SIZE || inode_size > block_size
+	   || (inode_size & (inode_size - 1)) != 0 || s->blocks_count <= s->first_data_block + 1){
+		printf("EXT2: its superblock doesn't make sense\n");
+		return false;
 	}
-
-	if (ext2_superblock->log_block_size > 2) {
-		printf_bochs("ext2_read_super: logical block size is invalid (%u)\n", (unsigned)ext2_superblock->log_block_size);
-		goto on_error;
+	if((u64)s->blocks_count * block_size > disk->blocks * disk->block_size){
+		printf("EXT2: it doesn't fit on the disk\n");
+		return false;
 	}
-
-	if (ext2_superblock->free_blocks_count > ext2_superblock->blocks_count) {
-		printf_bochs("ext2_read_super: free blocks count (%u) > blocks count (%u)\n",
-						(unsigned)ext2_superblock->free_blocks_count, (unsigned)ext2_superblock->blocks_count);
-		goto on_error;
+	const u32 groups = (s->blocks_count - s->first_data_block - 1) / s->blocks_per_group + 1;
+	if((u64)groups * s->inodes_per_group != s->inodes_count){
+		printf("EXT2: it has the wrong number of inodes\n");
+		return false;
 	}
-
-	/* (the group count is divided by it, and there must be blocks past the first) */
-	if (ext2_superblock->blocks_per_group == 0 ||
-		ext2_superblock->first_data_block >= ext2_superblock->blocks_count) {
-		printf_bochs("ext2_read_super: no block groups (blocks per group %u, first block %u, blocks %u)\n",
-						(unsigned)ext2_superblock->blocks_per_group, (unsigned)ext2_superblock->first_data_block,
-						(unsigned)ext2_superblock->blocks_count);
-		goto on_error;
-	}
-
-	if (ext2_superblock->rev_level > 0) {
-		dprintf("WARNING: EXT2-fs: superblock has revision level > 0 (%u)\n", (unsigned)ext2_superblock->rev_level);
-	}
-
-	if (ext2_superblock->state & EXT2_ERROR_FS) {
-		dprintf("EXT2-fs: root filesystem not cleanly unmounted (did %u)\n", (unsigned)request->did);
-		dprintf("Please run e2fsck under Linux and retry\n");
-		goto on_error;
-	}
-
-	/* (log_block_size is 0, 1 or 2 here) */
-	blocksize = 1024u << ext2_superblock->log_block_size;
-
-	/* Fill 'superblock' */
-	superblock->inodes_per_block = blocksize / sizeof(struct ext2_inode_t);
-	superblock->groups_count     = (ext2_superblock->blocks_count - ext2_superblock->first_data_block - 1) /
-											 ext2_superblock->blocks_per_group + 1;
-	superblock->desc_per_block   = blocksize / sizeof(struct ext2_group_desc_t);
-	superblock->real_sb          = ext2_superblock;
-	superblock->next             = NULL;
-	superblock->prev             = NULL;
-
-	db_count = (superblock->groups_count + superblock->desc_per_block - 1) /
-					superblock->desc_per_block;
-
-	/* Allocate memory for group descriptors */
-	free(ext2_group_desc);
-	ext2_group_desc = malloc(superblock->groups_count * sizeof(struct ext2_group_desc_t));
-	if (!ext2_group_desc) {
-		dprintf("ext2_read_super: not enough memory to allocate 'ext2_group_desc'\n");
-		goto on_error;
-	}
-	memset(ext2_group_desc, 0, superblock->groups_count * sizeof(struct ext2_group_desc_t));
-
-	dprintf("EXT2: Group descriptors cache is %u bytes\n", (unsigned)(superblock->groups_count * sizeof(struct ext2_group_desc_t)));
-
-	#ifdef DEBUG_EXT2_READ_SUPER
-		dprintf("EXT2: revision %u.%u  inode count=%u  block count=%u\n",
-				(unsigned)ext2_superblock->rev_level, (unsigned)ext2_superblock->minor_rev_level,
-				(unsigned)ext2_superblock->inodes_count, (unsigned)ext2_superblock->blocks_count);
-		dprintf("EXT2: block size=%u  first block=%u  groups_count=%u  db_count=%u\n",
-				blocksize, (unsigned)ext2_superblock->first_data_block, (unsigned)superblock->groups_count, db_count);
-
-		printf_bochs("EXT2: Group descriptors cache is %u bytes\n", (unsigned)(superblock->groups_count * sizeof(struct ext2_group_desc_t)));
-		printf_bochs("EXT2: root fs: revision %u.%u  inode count=%u  block count=%u\n",
-				(unsigned)ext2_superblock->rev_level, (unsigned)ext2_superblock->minor_rev_level,
-				(unsigned)ext2_superblock->inodes_count, (unsigned)ext2_superblock->blocks_count);
-		printf_bochs("EXT2: block size=%u  first block=%u  groups_count=%u  db_count=%u\n",
-				blocksize, (unsigned)ext2_superblock->first_data_block, (unsigned)superblock->groups_count, db_count);
-	#else
-		(void)db_count;
-	#endif
-
-	if (ext2_superblock->rev_level == EXT2_DYNAMIC_REV) {
-		dprintf("EXT2: inode_size=%u feature_compat=0x%x\nEXT2: feature_incompat=0x%x feature_ro_compat=0x%x\n",
-					(unsigned)ext2_superblock->inode_size, (unsigned)ext2_superblock->feature_compat,
-					(unsigned)ext2_superblock->feature_incompat, (unsigned)ext2_superblock->feature_ro_compat);
-		printf_bochs("EXT2: inode_size=%u feature_compat=0x%x\nEXT2: feature_incompat=0x%x feature_ro_compat=0x%x\n",
-					(unsigned)ext2_superblock->inode_size, (unsigned)ext2_superblock->feature_compat,
-					(unsigned)ext2_superblock->feature_incompat, (unsigned)ext2_superblock->feature_ro_compat);
-	}
-
-	return superblock;
-
-
-on_error:
-	/* (svn fell through and returned the superblock it had rejected) */
-	free(ext2_superblock);
-	free(superblock);
-	return NULL;
-
+	return true;
 }
 
-
-
-
-
-/*
- * ext2_free_super
- *
- * Frees what ext2_read_super returned, with the group descriptors
- */
-void ext2_free_super (struct superblock_t *sb) {
-
-	if (sb == NULL)
-		return;
-
-	free(sb->real_sb);
-	free(sb);
-	free(ext2_group_desc);
-	ext2_group_desc = NULL;
-
+bool ext2_is_ours(const fs_disk *disk, const void *data, char label[16]){
+	const ext2_super *s = data;
+	if(!check_super(s, disk)){
+		return false;
+	}
+	if(s->rev_level != REV_OLD){
+		memcpy(label, s->volume_name, 15);
+	}
+	return true;
 }
 
-
-
-
-
-/*
- * ext2_get_group_desc
- *
- */
-struct ext2_group_desc_t *ext2_get_group_desc (struct superblock_t *sb, u32 block_group) {
-
-	u32 group_desc, desc;
-
-
-	if (sb == NULL) {
-		dprintf("ext2_get_group_desc: sb == NIL\n");
-		return NULL;
+static bool read_super(ext2_disk *e){
+	static u64 first[BLOCK_MAX / sizeof(u64)]; // (the disk's blocks can be bigger than it)
+	fs_disk *disk = e->disk;
+	const u32 size = disk->block_size, count = (size < SUPER_AT) ? SUPER_AT / size : 1;
+	if(size > BLOCK_MAX || !fs_disk_read(disk, SUPER_AT / size, count, first)){
+		return false;
 	}
-	else {
-		if (sb->real_sb ==  NULL) {
-			dprintf("ext2_get_group_desc: sb->real_sb == NIL\n");
-			return NULL;
+	memcpy(&e->super, (const char *)first + SUPER_AT % size, sizeof(e->super));
+	return true;
+}
+
+static bool write_super(ext2_disk *e){
+	static u64 first[BLOCK_MAX / sizeof(u64)];
+	fs_disk *disk = e->disk;
+	const u32 size = disk->block_size, count = (size < SUPER_AT) ? SUPER_AT / size : 1;
+	if(!fs_disk_read(disk, SUPER_AT / size, count, first)){
+		return false;
+	}
+	memcpy((char *)first + SUPER_AT % size, &e->super, sizeof(e->super));
+	return fs_disk_write(disk, SUPER_AT / size, count, first);
+}
+
+static u32 group_blocks(const ext2_disk *e){
+	return (e->group_count * sizeof(ext2_group) + e->block_size - 1) / e->block_size;
+}
+
+static bool check_groups(const ext2_disk *e){
+	const u32 table = ((u64)e->super.inodes_per_group * e->inode_size + e->block_size - 1) / e->block_size;
+	for(u32 i = 0; i < e->group_count; i++){
+		const ext2_group *g = &e->groups[i];
+		if(!ext2_is_block(e, g->block_bitmap) || !ext2_is_block(e, g->inode_bitmap) || !ext2_is_block(e, g->inode_table)
+		   || table > e->super.blocks_count - g->inode_table){
+			return false;
 		}
 	}
+	return true;
+}
 
-	if (block_group >= sb->groups_count) {
-		dprintf("ext2_get_group_desc: trying to get group desc #%u\n", (unsigned)block_group);
-		return NULL;
+static void stop(ext2_disk *e){
+	free(e->cache[0].data);
+	free(e->groups);
+	free(e->groups_changed);
+	free(e);
+}
+
+bool ext2_start(fs_disk *disk){
+	ext2_disk *e = calloc(1, sizeof(*e));
+	if(e == NULL){
+		return false;
 	}
-
-	/* (which block of descriptors, and where in it: for loading them) */
-	group_desc = block_group / sb->desc_per_block;
-	desc       = block_group % sb->desc_per_block;
-
-	#ifdef DEBUG_EXT2_GET_GROUP_DESC
-		printf_bochs("ext2_get_group_desc: group_desc=%u  desc=%u\n", (unsigned)group_desc, (unsigned)desc);
-	#else
-		(void)group_desc;
-		(void)desc;
-	#endif
-
-	if (!ext2_group_desc[block_group].block_bitmap) {
-		#ifdef DEBUG_EXT2_GET_GROUP_DESC
-			printf_bochs("ext2_get_group_desc: Group descriptor not loaded\n");
-		#endif
-		/*
-		 * Each block group can be found at the block address ((group_number - 1)* blocks_per_group)
-		 */
-		return NULL;
+	e->disk = disk;
+	if(!read_super(e) || !check_super(&e->super, disk)){
+		free(e);
+		return false;
 	}
+	const ext2_super *s = &e->super;
+	e->block_size = 1024u << s->log_block_size;
+	e->inode_size = (s->rev_level == REV_OLD) ? OLD_INODE_SIZE : s->inode_size;
+	e->group_count = s->inodes_count / s->inodes_per_group;
+	e->groups = malloc((size_t)group_blocks(e) * e->block_size);
+	e->groups_changed = calloc(group_blocks(e), sizeof(bool));
+	u8 *cache = malloc((size_t)CACHED * e->block_size);
+	e->cache[0].data = cache;
+	if(e->groups == NULL || e->groups_changed == NULL || cache == NULL
+	   || !ext2_read_blocks(e, s->first_data_block + 1, group_blocks(e), e->groups)){
+		stop(e);
+		return false;
+	}
+	for(size_t i = 0; i < CACHED; i++){
+		e->cache[i].data = cache + i * e->block_size;
+	}
+	if(!check_groups(e)){
+		printf("EXT2: its groups don't make sense\n");
+		stop(e);
+		return false;
+	}
+	const char *why = NULL;
+	if(!(s->state & STATE_VALID) || (s->state & STATE_ERRORS)){
+		why = "it wasn't finished with properly, so it needs e2fsck";
+	}else if(s->rev_level != REV_OLD && (s->feature_ro_compat & ~(RO_SPARSE_SUPER | RO_LARGE_FILE)) != 0){
+		why = "it has something that we don't know";
+	}
+	if(why != NULL && disk->writable){
+		printf("EXT2: it's read-only, as %s\n", why);
+		disk->writable = false;
+	}
+	disk->fs = e;
+	printf("EXT2: found '%.16s', with %u blocks of %u bytes in %u groups\n", (s->rev_level == REV_OLD) ? "" : s->volume_name,
+		(unsigned)s->blocks_count, (unsigned)e->block_size, (unsigned)e->group_count);
+	return true;
+}
 
-	/* (the cache has one descriptor per group: svn indexed it by the descriptor block) */
-	return &ext2_group_desc[block_group];
+// Until we say otherwise, the disk needs to be checked if the computer stops
+bool ext2_mark(ext2_disk *e){
+	e->changing = true;
+	if(e->marked){
+		return true;
+	}
+	e->super.state &= ~STATE_VALID;
+	e->marked = true;
+	return write_super(e) && fs_disk_sync(e->disk);
+}
 
+void ext2_damaged(ext2_disk *e, const char *what){
+	if(!e->failed){
+		printf("EXT2: %s, so the disk is damaged. It's read-only until e2fsck has fixed it\n", what);
+	}
+	e->failed = true;
+	if(e->disk->writable){
+		// (so others know too)
+		e->super.state = (e->super.state & ~STATE_VALID) | STATE_ERRORS;
+		write_super(e);
+	}
+	e->disk->writable = false;
+}
+
+bool ext2_tidy(fs_disk *disk){
+	ext2_disk *e = disk->fs;
+	if(!e->marked){
+		return !e->failed;
+	}
+	if(e->failed || !disk->writable || !ext2_flush(e)){
+		return false;
+	}
+	ext2_super *s = &e->super;
+	s->free_blocks_count = s->free_inodes_count = 0;
+	for(u32 i = 0; i < e->group_count; i++){
+		s->free_blocks_count += e->groups[i].free_blocks_count;
+		s->free_inodes_count += e->groups[i].free_inodes_count;
+	}
+	for(u32 i = 0; i < group_blocks(e); i++){
+		if(e->groups_changed[i]){
+			if(!ext2_write_blocks(e, s->first_data_block + 1 + i, 1, (const u8 *)e->groups + (size_t)i * e->block_size)){
+				return false;
+			}
+			e->groups_changed[i] = false;
+		}
+	}
+	// (all of that has to be there before it says so)
+	if(!fs_disk_sync(disk)){
+		return false;
+	}
+	s->state |= STATE_VALID;
+	s->wtime = time(NULL);
+	e->marked = false;
+	return write_super(e);
 }

@@ -1,0 +1,230 @@
+//              ---- inode.c ----
+// this source code (making up part of the EXT2 driver)
+// is copyright 2008 ScottNZ LTD, ALL RIGHTS RESERVED
+// this code is covered by the BGL (BFOS Global License)
+
+// Inodes (everything about a file, other than its name), and which blocks are part of them
+
+#include "string.h"
+#include "time.h"
+
+#include "ext2.h"
+
+// Find the block that an inode's in, and where. NULL: we can't
+static u8 *find(ext2_disk *e, u32 number, u8 **block){
+	if(number == 0 || number > e->super.inodes_count){
+		ext2_damaged(e, "it uses an inode that isn't there");
+		return NULL;
+	}
+	const u32 group = (number - 1) / e->super.inodes_per_group;
+	const u32 at = (number - 1) % e->super.inodes_per_group * e->inode_size;
+	*block = ext2_get(e, e->groups[group].inode_table + at / e->block_size);
+	return (*block != NULL) ? *block + at % e->block_size : NULL;
+}
+
+bool ext2_read_inode(ext2_disk *e, u32 number, ext2_file *file){
+	u8 *block;
+	const u8 *from = find(e, number, &block);
+	if(from == NULL){
+		return false;
+	}
+	file->number = number;
+	memcpy(&file->i, from, sizeof(file->i));
+	if(file->i.links_count == 0 || file->i.mode == 0){
+		ext2_damaged(e, "something that's been deleted is in a directory");
+		return false;
+	}
+	return true;
+}
+
+bool ext2_write_inode(ext2_disk *e, const ext2_file *file, bool is_new){
+	u8 *block, *to = find(e, file->number, &block);
+	if(to == NULL){
+		return false;
+	}
+	if(is_new){
+		memset(to, 0, e->inode_size); // (it can be bigger than what we know)
+	}
+	memcpy(to, &file->i, sizeof(file->i));
+	ext2_changed(e, block);
+	return true;
+}
+
+bool ext2_is_dir(const ext2_file *file){
+	return (file->i.mode & MODE_TYPE) == MODE_DIR && !(file->i.flags & FLAG_EXTENTS);
+}
+
+bool ext2_is_file(const ext2_file *file){
+	return (file->i.mode & MODE_TYPE) == MODE_FILE && !(file->i.flags & FLAG_EXTENTS);
+}
+
+u64 ext2_size(const ext2_file *file){
+	return file->i.size | (ext2_is_file(file) ? (u64)file->i.size_high << 32 : 0);
+}
+
+void ext2_set_size(ext2_disk *e, ext2_file *file, u64 size){
+	file->i.size = size;
+	if(ext2_is_file(file)){
+		file->i.size_high = size >> 32;
+		if(size > 0x7FFFFFFF){
+			e->super.feature_ro_compat |= RO_LARGE_FILE; // (it's written with the superblock)
+		}
+	}
+}
+
+u64 ext2_max_size(const ext2_disk *e){
+	if(e->super.rev_level == REV_OLD){
+		return 0x7FFFFFFF;
+	}
+	const u64 each = e->block_size / sizeof(u32);
+	const u64 blocks = DIRECT_BLOCKS + each + each * each + each * each * each;
+	// (its count is of 512 bytes, and has the blocks with numbers in too)
+	const u64 most = 0xFFFFFFFFull / (e->block_size / 512) - blocks / each - each - 2;
+	return ((blocks < most) ? blocks : most) * e->block_size;
+}
+
+// Which numbers to follow to get to a block. Returns how many there are after the inode's own, or -1
+static int find_path(const ext2_disk *e, u32 index, u32 path[LEVELS + 1]){
+	const u32 each = e->block_size / sizeof(u32);
+	if(index < DIRECT_BLOCKS){
+		path[0] = index;
+		return 0;
+	}
+	u64 left = index - DIRECT_BLOCKS, size = each;
+	for(int level = 1; level <= LEVELS; level++, size *= each){
+		if(left < size){
+			path[0] = DIRECT_BLOCKS + level - 1;
+			for(int i = level; i > 0; i--){
+				path[i] = left % each;
+				left /= each;
+			}
+			return level;
+		}
+		left -= size;
+	}
+	return -1;
+}
+
+u32 ext2_find_block(ext2_disk *e, const ext2_file *file, u32 index){
+	u32 path[LEVELS + 1];
+	const int levels = find_path(e, index, path);
+	if(levels < 0){
+		return 0;
+	}
+	u32 block = file->i.block[path[0]];
+	for(int i = 1; i <= levels && block != 0; i++){
+		const u32 *numbers = (const u32 *)ext2_get(e, block);
+		if(numbers == NULL){
+			return NOTHING;
+		}
+		block = numbers[path[i]];
+	}
+	if(block != 0 && !ext2_is_block(e, block)){
+		ext2_damaged(e, "it uses a block that isn't there");
+		return NOTHING;
+	}
+	return block;
+}
+
+static u32 add_block(ext2_disk *e, ext2_file *file, u32 near){
+	const u32 block = ext2_new_block(e, near);
+	if(block == 0){
+		return NOTHING;
+	}
+	file->i.blocks += e->block_size / 512;
+	return block;
+}
+
+u32 ext2_make_block(ext2_disk *e, ext2_file *file, u32 index, bool *made){
+	u32 path[LEVELS + 1];
+	const int levels = find_path(e, index, path);
+	*made = false;
+	if(levels < 0){
+		return NOTHING;
+	}
+	// (after the one that's before it, or at least in the same group as the inode)
+	u32 near = (index > 0) ? ext2_find_block(e, file, index - 1) : 0;
+	if(near == NOTHING){
+		return NOTHING;
+	}
+	near = (near != 0) ? near + 1 : e->super.first_data_block + 1
+		+ (file->number - 1) / e->super.inodes_per_group * e->super.blocks_per_group;
+	u32 in = 0; // the block that the number's in (0: the inode)
+	u32 block = file->i.block[path[0]];
+	for(int i = 0; ; i++){
+		if(block == 0){
+			block = add_block(e, file, near);
+			if(block == NOTHING || (i < levels && ext2_get_new(e, block) == NULL)){
+				return NOTHING;
+			}
+			near = block + 1;
+			if(in == 0){
+				file->i.block[path[0]] = block;
+			}else{
+				u8 *numbers = ext2_get(e, in);
+				if(numbers == NULL){
+					return NOTHING;
+				}
+				((u32 *)numbers)[path[i]] = block;
+				ext2_changed(e, numbers);
+			}
+			*made = (i == levels);
+		}
+		if(i == levels){
+			break;
+		}
+		const u32 *numbers = (const u32 *)ext2_get(e, block);
+		if(numbers == NULL){
+			return NOTHING;
+		}
+		in = block;
+		block = numbers[path[i + 1]];
+	}
+	if(!ext2_is_block(e, block)){
+		ext2_damaged(e, "it uses a block that isn't there");
+		return NOTHING;
+	}
+	return block;
+}
+
+// Free a block, and if it has the numbers of others, those too
+static void free_tree(ext2_disk *e, u32 block, int levels){
+	const u32 each = e->block_size / sizeof(u32);
+	for(u32 i = 0; levels > 0 && i < each && !e->failed; i++){
+		const u32 *numbers = (const u32 *)ext2_get(e, block); // (it might not be there after each one)
+		if(numbers == NULL){
+			return;
+		}
+		if(numbers[i] != 0){
+			free_tree(e, numbers[i], levels - 1);
+		}
+	}
+	if(!e->failed){
+		ext2_free_block(e, block);
+	}
+}
+
+bool ext2_free_blocks(ext2_disk *e, ext2_file *file){
+	u32 old[DIRECT_BLOCKS + LEVELS];
+	memcpy(old, file->i.block, sizeof(old));
+	const u32 attributes = (file->i.file_acl != 0) ? e->block_size / 512 : 0;
+	const bool has_blocks = file->i.blocks > attributes;
+	const u32 mode = file->i.mode & MODE_TYPE;
+	// (a short link has where it goes there instead, and devices have their numbers)
+	const bool used = (mode == MODE_FILE || mode == MODE_DIR || (mode == MODE_LINK && has_blocks));
+	if(used){
+		memset(file->i.block, 0, sizeof(file->i.block));
+		file->i.blocks = attributes;
+	}
+	ext2_set_size(e, file, 0);
+	// (nothing else can have them until the disk says that this doesn't)
+	if(!ext2_write_inode(e, file, false) || !ext2_flush(e)){
+		return false;
+	}
+	for(u32 i = 0; used && i < DIRECT_BLOCKS + LEVELS && !e->failed; i++){
+		if(old[i] != 0){
+			free_tree(e, old[i], (i < DIRECT_BLOCKS) ? 0 : i - DIRECT_BLOCKS + 1);
+		}
+	}
+	return !e->failed && e->disk->writable;
+}

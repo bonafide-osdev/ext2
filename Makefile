@@ -1,7 +1,10 @@
 MODULE_NAME = ext2
-C_CODE = main.c super.c
-ASM_CODE = 
-CLEAN = 
+C_CODE = main.c super.c cache.c alloc.c inode.c dir.c file.c
+ASM_CODE =
+CLEAN =
 ALL_TARGETS =
+
+LDOPTS = $(STAGING)/lib/libfsdriver.a $(STAGING)/lib/libdevmgr.a
+ALL_OBJS = $(STAGING)/lib/libfsdriver.a $(STAGING)/lib/libdevmgr.a
 
 include $(BUILD_HELPERS)/Makefile.user

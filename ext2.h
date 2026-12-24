@@ -1,182 +1,78 @@
-#ifndef EXT2_H
-#define EXT2_H
+//              ---- ext2.h ----
+// this source code (making up part of the EXT2 driver)
+// is copyright 2008 ScottNZ LTD, ALL RIGHTS RESERVED
+// this code is covered by the BGL (BFOS Global License)
 
-#include "types.h"
-#include "vfs/vfs.h"
+#ifndef ext2_h
+#define ext2_h
 
+#include "sys/types.h"
+#include "vfs/driver.h"
 
-/* Debug symbols */
-#define DEBUG_EXT2_IPC
-#define DEBUG_EXT2_READ_SUPER
-#define DEBUG_EXT2_GET_GROUP_DESC
+// ---- what's on the disk ----
 
+#define EXT2_MAGIC 0xEF53
+#define SUPER_AT 1024 // (in bytes, whatever size the blocks are)
 
+// state
+#define STATE_VALID 1 // it was finished with properly
+#define STATE_ERRORS 2
 
+// rev_level
+#define REV_OLD 0 // (it doesn't have what's after def_resgid)
+#define REV_DYNAMIC 1
 
-/* File system states */
-#define EXT2_VALID_FS	1	/* Unmounted cleanly */
-#define EXT2_ERROR_FS	2	/* Errors detected */
+#define OLD_INODE_SIZE 128
+#define OLD_FIRST_INODE 11
+#define ROOT_INODE 2
 
+// feature_incompat: we can't use one that has any others
+#define INCOMPAT_FILETYPE 0x02 // directory entries say what they're for
+// feature_ro_compat: we can't write to one that has any others
+#define RO_SPARSE_SUPER 0x01 // not every group has a copy of the superblock
+#define RO_LARGE_FILE 0x02 // some file is 2 GiB or more
 
-
-/*
- * Revision levels
- */
-#define EXT2_GOOD_OLD_REV			0	/* The good old (original) format */
-#define EXT2_DYNAMIC_REV			1	/* V2 format w/ dynamic inode sizes */
-
-#define EXT2_CURRENT_REV			EXT2_GOOD_OLD_REV
-#define EXT2_MAX_SUPP_REV			EXT2_DYNAMIC_REV
-
-#define EXT2_GOOD_OLD_INODE_SIZE	128
-
-
-/* Special inode numbers */
-#define EXT2_BAD_INO					1	/* Bad blocks inode */
-#define EXT2_ROOT_INO				2	/* Root inode */
-#define EXT2_ACL_IDX_INO			3	/* ACL inode */
-#define EXT2_ACL_DATA_INO			4	/* ACL inode */
-#define EXT2_BOOT_LOADER_INO		5	/* Boot loader inode */
-#define EXT2_UNDEL_DIR_INO			6	/* Undelete directory inode */
-
-
-/* First non-reserved inode for old ext2 filesystems */
-#define EXT2_GOOD_OLD_FIRST_INO	11
-
-
-/* The second extended file system magic number */
-#define EXT2_SUPER_MAGIC			0xEF53
-
-
-/* Ext2 directory file types.  Only the low 3 bits are used.  The
- * other bits are reserved for now. */
-#define EXT2_FT_UNKNOWN		0
-#define EXT2_FT_REG_FILE	1
-#define EXT2_FT_DIR			2
-#define EXT2_FT_CHRDEV		3
-#define EXT2_FT_BLKDEV		4
-#define EXT2_FT_FIFO			5
-#define EXT2_FT_SOCK			6
-#define EXT2_FT_SYMLINK		7
-#define EXT2_FT_MAX			8
-
-
-/*
- * Constants relative to the data blocks
- */
-#define EXT2_NDIR_BLOCKS	12
-#define EXT2_IND_BLOCK		EXT2_NDIR_BLOCKS
-#define EXT2_DIND_BLOCK		(EXT2_IND_BLOCK + 1)
-#define EXT2_TIND_BLOCK		(EXT2_DIND_BLOCK + 1)
-#define EXT2_N_BLOCKS		(EXT2_TIND_BLOCK + 1)
-
-
-#define EXT2_LINK_MAX		32000
-
-
-
-
-
-
-struct ext2_superblock_t {		/* 1024 bytes */
-	u32 inodes_count;						/* Inodes count */
-	u32 blocks_count;						/* Blocks count */
-	u32 r_blocks_count;					/* Reserved blocks count */
-	u32 free_blocks_count;				/* Free blocks count */
-	u32 free_inodes_count;				/* Free inodes count */
-	u32 first_data_block;				/* First Data Block */
-	u32 log_block_size;					/* Block size */
-	u32 log_frag_size;					/* Fragment size */
-	u32 blocks_per_group;				/* # Blocks per group */
-	u32 frags_per_group;					/* # Fragments per group */
-	u32 inodes_per_group;				/* # Inodes per group */
-	u32 mtime;								/* Mount time */
-	u32 wtime;								/* Write time */
-	u16 mnt_count;							/* Mount count */
-	u16 max_mnt_count;					/* Maximal mount count */
-	u16 magic;								/* Magic signature */
-	u16 state;								/* File system state */
-	u16 errors;								/* Behaviour when detecting errors */
-	u16 minor_rev_level;					/* minor revision level */
-	u32 lastcheck;							/* time of last check */
-	u32 checkinterval;					/* max. time between checks */
-	u32 creator_os;						/* OS */
-	u32 rev_level;							/* Revision level */
-	u16 def_resuid;						/* Default uid for reserved blocks */
-	u16 def_resgid;						/* Default gid for reserved blocks */
-	/*
-	 * These fields are for EXT2_DYNAMIC_REV superblocks only.
-	 *
-	 * Note: the difference between the compatible feature set and
-	 * the incompatible feature set is that if there is a bit set
-	 * in the incompatible feature set that the kernel doesn't
-	 * know about, it should refuse to mount the filesystem.
-	 * 
-	 * e2fsck's requirements are more strict; if it doesn't know
-	 * about a feature in either the compatible or incompatible
-	 * feature set, it must abort and not try to meddle with
-	 * things it doesn't understand...
-	 */
-	u32 first_inode;						/* First non-reserved inode */
-	u16 inode_size;						/* size of inode structure */
-	u16 block_group_nr;					/* block group # of this superblock */
-	u32 feature_compat;					/* compatible feature set */
-	u32 feature_incompat;				/* incompatible feature set */
-	u32 feature_ro_compat;				/* readonly-compatible feature set */
-	u8  uuid[16];							/* 128-bit uuid for volume */
-	u8  volume_name[16];					/* volume name */
-	u8  last_mounted[64];				/* directory where last mounted */
-	u32 algorithm_usage_bitmap;		/* For compression */
+typedef struct {
+	u32 inodes_count;
+	u32 blocks_count;
+	u32 r_blocks_count; // (kept for root)
+	u32 free_blocks_count;
+	u32 free_inodes_count;
+	u32 first_data_block; // the one that the superblock's in
+	u32 log_block_size; // (0 is 1024)
+	u32 log_frag_size;
+	u32 blocks_per_group;
+	u32 frags_per_group;
+	u32 inodes_per_group;
+	u32 mtime; // when it was mounted
+	u32 wtime; // and written
+	u16 mnt_count;
+	u16 max_mnt_count;
+	u16 magic;
+	u16 state;
+	u16 errors; // what to do about them
+	u16 minor_rev_level;
+	u32 lastcheck;
+	u32 checkinterval;
+	u32 creator_os;
+	u32 rev_level;
+	u16 def_resuid;
+	u16 def_resgid;
+	// (REV_DYNAMIC only)
+	u32 first_inode; // that isn't for something special
+	u16 inode_size;
+	u16 block_group_nr;
+	u32 feature_compat; // (these don't matter if we don't know them)
+	u32 feature_incompat;
+	u32 feature_ro_compat;
+	u8 uuid[16];
+	char volume_name[16];
+	char last_mounted[64];
+	u32 algorithm_usage_bitmap;
 	u32 reserved[205];
-};
+} ext2_super;
 
-
-
-
-
-struct superblock_t {
-	struct ext2_superblock_t	*real_sb;
-	u32								inodes_per_block;
-	u32								groups_count;
-	u32								desc_per_block;
-	struct superblock_t			*next;
-	struct superblock_t			*prev;
-};
-
-
-
-
-
-
-struct ext2_inode_t {		/* 128 bytes */
-	u16 mode;
-	u16 uid;
-	u32 size;					/* Size in bytes */
-	u32 atime;					/* Access time */
-	u32 ctime;					/* Creation time */
-	u32 mtime;					/* Modification time */
-	u32 dtime;					/* Deletion time */
-	u16 gid;
-	u16 links_count;
-	u32 blocks;					/* Blocks (512 bytes) count */
-	u32 flags;
-	u32 reserved1;
-	u32 block[15];				/* Pointers to blocks */
-	u32 version;
-	u32 file_acl;
-	u32 dir_acl;
-	u32 faddr;					/* Fragment address */
-	u8  frag;					/* Fragment number */
-	u8  fsize;					/* Fragment size */
-	u16 pad1;
-	u32 reserved2[2];
-};
-
-
-
-
-
-struct ext2_group_desc_t {		/* 32 bytes */
+typedef struct {
 	u32 block_bitmap;
 	u32 inode_bitmap;
 	u32 inode_table;
@@ -185,31 +81,164 @@ struct ext2_group_desc_t {		/* 32 bytes */
 	u16 used_dirs_count;
 	u16 pad;
 	u32 reserved[3];
-};
+} ext2_group;
 
+// mode
+#define MODE_TYPE 0xF000
+#define MODE_FILE 0x8000
+#define MODE_DIR 0x4000
+#define MODE_LINK 0xA000
 
+// flags
+#define FLAG_IMMUTABLE 0x10
+#define FLAG_APPEND 0x20
+#define FLAG_INDEX 0x1000 // a directory that has an index. (We don't use or update that, so it's turned off)
+#define FLAG_EXTENTS 0x80000 // (ext4's: what's in block isn't what we know)
 
+#define DIRECT_BLOCKS 12
+#define LEVELS 3 // of blocks that have the numbers of others
+#define LINK_MAX 32000
 
+typedef struct {
+	u16 mode;
+	u16 uid;
+	u32 size;
+	u32 atime;
+	u32 ctime;
+	u32 mtime;
+	u32 dtime; // when it was deleted
+	u16 gid;
+	u16 links_count;
+	u32 blocks; // how many it uses (of 512 bytes)
+	u32 flags;
+	u32 osd1;
+	u32 block[DIRECT_BLOCKS + LEVELS];
+	u32 generation;
+	u32 file_acl; // a block with its other attributes
+	u32 size_high; // (for files)
+	u32 faddr;
+	u8 osd2[12];
+} ext2_inode;
 
-struct ext2_dir_entry_t {
-	u32 inode;
-	u16 rec_len;
-	u8  name_len;
-	u8  file_type;
-	u8  name[255];
-};
+#define ATTR_MAGIC 0xEA020000
+typedef struct {
+	u32 magic;
+	u32 refcount; // how many inodes have it
+} ext2_attr;
 
+// (its size is a multiple of 4)
+typedef struct {
+	u32 inode; // (0: there isn't one)
+	u16 rec_len; // how far away the next one is
+	u8 name_len;
+	u8 file_type; // (without INCOMPAT_FILETYPE, 0)
+	char name[];
+} ext2_entry;
 
+#define NAME_MAX_EXT2 255
+#define TYPE_FILE 1
+#define TYPE_DIR 2
 
+_Static_assert(sizeof(ext2_super) == 1024, "the superblock is 1024 bytes");
+_Static_assert(sizeof(ext2_inode) == 128, "an inode is 128 bytes");
+_Static_assert(sizeof(ext2_group) == 32, "a group descriptor is 32 bytes");
 
+// ---- what we have ----
 
+#define BLOCK_MAX 4096
+#define CACHED 32
+#define NOTHING 0xFFFFFFFF // what a block's number is if we couldn't find it
 
-struct superblock_t *ext2_read_super (device_details_t *request);
-void ext2_free_super (struct superblock_t *sb);
-struct ext2_group_desc_t *ext2_get_group_desc (struct superblock_t *sb, u32 block_group);
+typedef struct {
+	u32 block; // (0: there isn't one here)
+	bool changed;
+	u32 last_use;
+	u8 *data;
+} cached_block;
 
-_Static_assert(sizeof(struct ext2_superblock_t) == 1024, "the superblock is 1024 bytes");
-_Static_assert(sizeof(struct ext2_inode_t) == 128, "an inode is 128 bytes");
-_Static_assert(sizeof(struct ext2_group_desc_t) == 32, "a group descriptor is 32 bytes");
+typedef struct {
+	fs_disk *disk;
+	ext2_super super;
+	ext2_group *groups;
+	bool *groups_changed; // which of the blocks that those are in
+	u32 group_count;
+	u32 block_size;
+	u32 inode_size;
+	bool changing; // are we in the middle of it ?
+	bool marked; // does the disk say that we haven't ?
+	bool failed; // did something go wrong that we can't undo ?
+	cached_block cache[CACHED]; // (not of what's in files)
+	u32 uses;
+} ext2_disk;
+
+// An inode, in memory
+typedef struct {
+	u32 number;
+	ext2_inode i;
+} ext2_file;
+
+// Where a directory's entry is
+typedef struct {
+	u32 block;
+	u32 at;
+	u32 before; // where the one before it in the block is (the same: there isn't one)
+} ext2_place;
+
+// super.c
+bool ext2_is_ours(const fs_disk *disk, const void *data, char label[16]);
+bool ext2_start(fs_disk *disk);
+bool ext2_tidy(fs_disk *disk);
+bool ext2_mark(ext2_disk *e); // we're about to change something
+void ext2_damaged(ext2_disk *e, const char *what); // it isn't how it should be, so don't write to it
+
+// cache.c
+// Get a block that isn't part of a file. It's only there until some others have been. NULL: it can't be read
+u8 *ext2_get(ext2_disk *e, u32 block);
+u8 *ext2_get_new(ext2_disk *e, u32 block); // the same, but it's all 0
+void ext2_changed(ext2_disk *e, const u8 *data); // it needs to be written
+bool ext2_flush(ext2_disk *e); // write them all
+void ext2_forget(ext2_disk *e, u32 block); // it's not one of those any more (0: none of them are)
+// Blocks that are part of files. from is NULL: it's all 0
+bool ext2_read_blocks(ext2_disk *e, u32 block, u32 count, void *to);
+bool ext2_write_blocks(ext2_disk *e, u32 block, u32 count, const void *from);
+
+// alloc.c
+bool ext2_is_block(const ext2_disk *e, u32 block); // could it be part of a file ?
+bool ext2_has_room(const ext2_disk *e, u32 blocks);
+u32 ext2_new_block(ext2_disk *e, u32 near); // 0: there aren't any
+void ext2_free_block(ext2_disk *e, u32 block);
+u32 ext2_new_inode(ext2_disk *e, u32 parent, bool directory);
+void ext2_free_inode(ext2_disk *e, u32 number, bool directory);
+
+// inode.c
+bool ext2_read_inode(ext2_disk *e, u32 number, ext2_file *file);
+bool ext2_write_inode(ext2_disk *e, const ext2_file *file, bool is_new);
+u64 ext2_size(const ext2_file *file);
+void ext2_set_size(ext2_disk *e, ext2_file *file, u64 size);
+u64 ext2_max_size(const ext2_disk *e);
+bool ext2_is_dir(const ext2_file *file);
+bool ext2_is_file(const ext2_file *file);
+// Which block has this part of a file. 0: it's a hole (so it's all 0). NOTHING: we couldn't find out
+u32 ext2_find_block(ext2_disk *e, const ext2_file *file, u32 index);
+// The same, but it's made if it isn't there. (*made: it was, and what's in it needs to be written)
+u32 ext2_make_block(ext2_disk *e, ext2_file *file, u32 index, bool *made);
+bool ext2_free_blocks(ext2_disk *e, ext2_file *file); // all of them. (Its inode's written first)
+
+// dir.c
+// Go through a directory. 1: carry on. 0: stop. -1: something's wrong
+typedef int (*ext2_each)(ext2_disk *e, const ext2_entry *entry, const ext2_place *place, void *data);
+int ext2_go_through(ext2_disk *e, const ext2_file *dir, ext2_each each, void *data);
+// These return 1: it did it, 0: it isn't there, -1: something's wrong
+int ext2_find_in(ext2_disk *e, const ext2_file *dir, const char *name, size_t length, u32 *number, ext2_place *place);
+int ext2_find(ext2_disk *e, const char *path, size_t length, ext2_file *file);
+int ext2_is_empty(ext2_disk *e, const ext2_file *dir);
+bool ext2_add_entry(ext2_disk *e, ext2_file *dir, const char *name, u32 number, bool directory);
+bool ext2_remove_entry(ext2_disk *e, ext2_file *dir, const ext2_place *place);
+bool ext2_make_dir(ext2_disk *e, ext2_file *dir, u32 parent); // put "." and ".." in it
+int ext2_list(fs_disk *disk, const char *path, size_t first, vfs_file_entry *to, size_t max);
+
+// file.c
+vfs_file_status ext2_read(fs_disk *disk, const char *path, u64 offset, void *to, u32 *count, u64 *size);
+vfs_file_status ext2_write(fs_disk *disk, const vfs_file_ask *ask, u64 *size);
 
 #endif
