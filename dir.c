@@ -213,6 +213,18 @@ bool ext2_remove_entry(ext2_disk *e, ext2_file *dir, const ext2_place *place){
 	return dir_changed(e, dir);
 }
 
+bool ext2_set_parent(ext2_disk *e, const ext2_file *dir, u32 parent){
+	u32 number;
+	ext2_place place;
+	u8 *all = (ext2_find_in(e, dir, "..", 2, &number, &place) == 1) ? ext2_get(e, place.block) : NULL;
+	if(all == NULL){
+		return false;
+	}
+	((ext2_entry *)(all + place.at))->inode = parent;
+	ext2_changed(e, all);
+	return true;
+}
+
 bool ext2_make_dir(ext2_disk *e, ext2_file *dir, u32 parent){
 	bool made;
 	const u32 block = ext2_make_block(e, dir, 0, &made);
@@ -231,6 +243,7 @@ static vfs_file_entry about(const ext2_file *file, const char *name, size_t leng
 	vfs_file_entry entry = {
 		.size = ext2_is_dir(file) ? 0 : ext2_size(file),
 		.directory = ext2_is_dir(file),
+		.time = file->i.mtime,
 	};
 	memcpy(entry.name, name, length);
 	return entry;

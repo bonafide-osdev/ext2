@@ -234,6 +234,7 @@ int ext2_find(ext2_disk *e, const char *path, size_t length, ext2_file *file);
 int ext2_is_empty(ext2_disk *e, const ext2_file *dir);
 bool ext2_add_entry(ext2_disk *e, ext2_file *dir, const char *name, u32 number, bool directory);
 bool ext2_remove_entry(ext2_disk *e, ext2_file *dir, const ext2_place *place);
+bool ext2_set_parent(ext2_disk *e, const ext2_file *dir, u32 parent); // change its ".."
 bool ext2_make_dir(ext2_disk *e, ext2_file *dir, u32 parent); // put "." and ".." in it
 int ext2_list(fs_disk *disk, const char *path, size_t first, vfs_file_entry *to, size_t max);
 

@@ -357,15 +357,78 @@ static vfs_file_status change_file(ext2_disk *e, const vfs_file_ask *ask, struct
 	return vfs_file_ok;
 }
 
+// Give it a name in another directory (or the same one), and then take out the old one. If the computer
+// stops between those it has both, and nothing's lost
+static vfs_file_status rename_file(ext2_disk *e, const vfs_file_ask *ask, struct target *from){
+	static struct target to;
+	const char *path = ask->data;
+	if(ask->count == 0 || ask->count > VFS_PATH_MAX || path[ask->count - 1] != '\0'){
+		return vfs_file_bad_name;
+	}
+	if(!from->exists){
+		return vfs_file_not_found;
+	}
+	const bool directory = ext2_is_dir(&from->file);
+	const size_t length = strlen(from->path);
+	if(directory && strncmp(path, from->path, length) == 0 && path[length] == '/'){
+		return vfs_file_bad_name; // (it can't be in itself)
+	}
+	vfs_file_status status = find_target(e, path, directory, &to);
+	if(status != vfs_file_ok){
+		return status;
+	}
+	if(to.exists && to.file.number == from->file.number){
+		return vfs_file_ok;
+	}
+	if(to.exists && (directory || ext2_is_dir(&to.file))){
+		return vfs_file_exists;
+	}
+	if(!e->disk->writable || !can_change(&from->file) || !can_change(&from->dir) || !can_change(&to.dir)
+	   || (to.exists && !can_change(&to.file))){
+		return vfs_file_read_only;
+	}
+	const bool moves = directory && to.dir.number != from->dir.number;
+	if(!ext2_has_room(e, blocks_needed(e, 0)) || (moves && to.dir.i.links_count >= LINK_MAX)){
+		return vfs_file_full;
+	}
+	if(!ext2_mark(e)){
+		return vfs_file_error;
+	}
+	if(to.exists){
+		status = delete(e, &to);
+		if(status == vfs_file_ok){
+			status = find_target(e, path, directory, &to);
+		}
+		if(status != vfs_file_ok){
+			return status;
+		}
+	}
+	to.dir.i.links_count += moves; // (for its "..")
+	if(!ext2_add_entry(e, &to.dir, to.name, from->file.number, directory) || !ext2_flush(e)){
+		return vfs_file_error;
+	}
+	// (what we knew of the old one could have changed, if it's in the same directory)
+	if(find_target(e, ask->path, true, from) != vfs_file_ok || !from->exists){
+		return vfs_file_error;
+	}
+	if(moves && !ext2_set_parent(e, &from->file, to.dir.number)){
+		return vfs_file_error;
+	}
+	from->dir.i.links_count -= moves;
+	from->file.i.ctime = time(NULL);
+	return (ext2_remove_entry(e, &from->dir, &from->place) && ext2_write_inode(e, &from->file, false)) ? vfs_file_ok : vfs_file_error;
+}
+
 vfs_file_status ext2_write(fs_disk *disk, const vfs_file_ask *ask, u64 *size){
 	static struct target t;
 	ext2_disk *e = disk->fs;
-	const bool directory = (ask->flags & VFS_FILE_DIRECTORY) != 0;
+	const bool renames = (ask->flags & VFS_FILE_RENAME) != 0;
+	const bool directory = renames || (ask->flags & VFS_FILE_DIRECTORY) != 0;
 	e->changing = false;
 	vfs_file_status status = find_target(e, ask->path, directory, &t);
 	if(status == vfs_file_ok){
-		status = directory ? change_directory(e, ask, &t) : change_file(e, ask, &t, size);
-	}else if(directory && status == vfs_file_exists && (ask->flags & VFS_FILE_DELETE)){
+		status = renames ? rename_file(e, ask, &t) : directory ? change_directory(e, ask, &t) : change_file(e, ask, &t, size);
+	}else if(directory && status == vfs_file_exists && (renames || (ask->flags & VFS_FILE_DELETE))){
 		status = vfs_file_bad_name; // (the root one always stays)
 	}
 	if(e->changing && !ext2_flush(e)){
