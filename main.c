@@ -7,7 +7,6 @@
 // that we'd get wrong: an ext3 that was finished with properly can be written to as well
 
 // TODO: files have owners, and who can use them, but we don't look at that. (What we make is root's)
-// TODO: symbolic links
 
 #include "ext2.h"
 
@@ -23,6 +22,7 @@ int main(void){
 		.list = ext2_list,
 		.write = ext2_write,
 		.tidy = ext2_tidy,
+		.links = true,
 	};
 	return fs_driver_main(&driver);
 }

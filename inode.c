@@ -58,6 +58,45 @@ bool ext2_is_file(const ext2_file *file){
 	return (file->i.mode & MODE_TYPE) == MODE_FILE && !(file->i.flags & FLAG_EXTENTS);
 }
 
+bool ext2_is_link(const ext2_file *file){
+	return (file->i.mode & MODE_TYPE) == MODE_LINK;
+}
+
+// A short one is where the numbers of blocks would be, and has no blocks (but its attributes could)
+static bool is_short(const ext2_disk *e, const ext2_file *file){
+	return file->i.blocks <= ((file->i.file_acl != 0) ? e->block_size / 512 : 0);
+}
+
+vfs_file_status ext2_link(ext2_disk *e, const ext2_file *file, size_t end){
+	static u8 data[BLOCK_MAX];
+	const u32 size = file->i.size;
+	const char *to = (const char *)file->i.block;
+	if(!is_short(e, file)){
+		const u32 block = (file->i.flags & FLAG_EXTENTS) ? NOTHING : ext2_find_block(e, file, 0);
+		if(block == NOTHING || block == 0 || size > e->block_size || !ext2_read_blocks(e, block, 1, data)){
+			return vfs_file_error;
+		}
+		to = (const char *)data;
+	}else if(size > sizeof(file->i.block)){
+		return vfs_file_error;
+	}
+	return fs_link(end, to, size);
+}
+
+bool ext2_set_link(ext2_disk *e, ext2_file *file, const char *to, size_t length){
+	ext2_set_size(e, file, length);
+	if(length < sizeof(file->i.block)){
+		memcpy(file->i.block, to, length);
+		return true;
+	}
+	static u8 data[BLOCK_MAX];
+	bool made;
+	memset(data, 0, sizeof(data));
+	memcpy(data, to, length);
+	const u32 block = ext2_make_block(e, file, 0, &made);
+	return block != NOTHING && ext2_write_blocks(e, block, 1, data);
+}
+
 u64 ext2_size(const ext2_file *file){
 	return file->i.size | (ext2_is_file(file) ? (u64)file->i.size_high << 32 : 0);
 }
@@ -208,10 +247,9 @@ bool ext2_free_blocks(ext2_disk *e, ext2_file *file){
 	u32 old[DIRECT_BLOCKS + LEVELS];
 	memcpy(old, file->i.block, sizeof(old));
 	const u32 attributes = (file->i.file_acl != 0) ? e->block_size / 512 : 0;
-	const bool has_blocks = file->i.blocks > attributes;
 	const u32 mode = file->i.mode & MODE_TYPE;
 	// (a short link has where it goes there instead, and devices have their numbers)
-	const bool used = (mode == MODE_FILE || mode == MODE_DIR || (mode == MODE_LINK && has_blocks));
+	const bool used = (mode == MODE_FILE || mode == MODE_DIR || (mode == MODE_LINK && !is_short(e, file)));
 	if(used){
 		memset(file->i.block, 0, sizeof(file->i.block));
 		file->i.blocks = attributes;

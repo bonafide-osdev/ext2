@@ -83,7 +83,7 @@ int ext2_find_in(ext2_disk *e, const ext2_file *dir, const char *name, size_t le
 }
 
 int ext2_find(ext2_disk *e, const char *path, size_t path_length, ext2_file *file){
-	const char *end = path + path_length;
+	const char *start = path, *end = path + path_length;
 	if(!ext2_read_inode(e, ROOT_INODE, file)){
 		return -1;
 	}
@@ -113,6 +113,9 @@ int ext2_find(ext2_disk *e, const char *path, size_t path_length, ext2_file *fil
 			return -1;
 		}
 		path += length;
+		if(path < end && ext2_is_link(file)){
+			return (ext2_link(e, file, path - start) == vfs_file_link) ? 0 : -1;
+		}
 	}
 }
 
@@ -150,14 +153,14 @@ static int has_room(ext2_disk *e, const ext2_entry *entry, const ext2_place *pla
 	return 0;
 }
 
-static void set_entry(const ext2_disk *e, u8 *to, u32 rec_len, const char *name, size_t length, u32 number, bool directory){
+static void set_entry(const ext2_disk *e, u8 *to, u32 rec_len, const char *name, size_t length, u32 number, u8 type){
 	const bool types = (e->super.rev_level != REV_OLD && (e->super.feature_incompat & INCOMPAT_FILETYPE));
 	ext2_entry *entry = (ext2_entry *)to;
 	*entry = (ext2_entry){
 		.inode = number,
 		.rec_len = rec_len,
 		.name_len = length,
-		.file_type = !types ? 0 : directory ? TYPE_DIR : TYPE_FILE,
+		.file_type = types ? type : 0,
 	};
 	memcpy(entry->name, name, length);
 }
@@ -168,7 +171,11 @@ static bool dir_changed(ext2_disk *e, ext2_file *dir){
 	return ext2_write_inode(e, dir, false);
 }
 
-bool ext2_add_entry(ext2_disk *e, ext2_file *dir, const char *name, u32 number, bool directory){
+bool ext2_add_entry(ext2_disk *e, ext2_file *dir, const char *name, const ext2_file *file){
+	const u32 number = file->number;
+	// (from its mode: a pipe, a device, a directory, another sort of device, a file, a link and a socket)
+	static const u8 types[16] = { [1] = 5, [2] = 3, [4] = TYPE_DIR, [6] = 4, [8] = 1, [10] = 7, [12] = 6 };
+	const u8 type = types[file->i.mode >> 12];
 	const size_t length = strlen(name);
 	struct room r = { .needed = entry_size(length) };
 	if(ext2_go_through(e, dir, has_room, &r) < 0){
@@ -185,14 +192,14 @@ bool ext2_add_entry(ext2_disk *e, ext2_file *dir, const char *name, u32 number, 
 		if(used > 0){
 			old->rec_len = used;
 		}
-		set_entry(e, all + r.place.at + used, left, name, length, number, directory);
+		set_entry(e, all + r.place.at + used, left, name, length, number, type);
 	}else{
 		bool made;
 		const u32 index = ext2_size(dir) / e->block_size, block = ext2_make_block(e, dir, index, &made);
 		if(block == NOTHING || (all = ext2_get_new(e, block)) == NULL){
 			return false;
 		}
-		set_entry(e, all, e->block_size, name, length, number, directory);
+		set_entry(e, all, e->block_size, name, length, number, type);
 		ext2_set_size(e, dir, (u64)(index + 1) * e->block_size);
 	}
 	ext2_changed(e, all);
@@ -233,8 +240,8 @@ bool ext2_make_dir(ext2_disk *e, ext2_file *dir, u32 parent){
 		return false;
 	}
 	const u32 first = entry_size(1);
-	set_entry(e, all, first, ".", 1, dir->number, true);
-	set_entry(e, all + first, e->block_size - first, "..", 2, parent, true);
+	set_entry(e, all, first, ".", 1, dir->number, TYPE_DIR);
+	set_entry(e, all + first, e->block_size - first, "..", 2, parent, TYPE_DIR);
 	ext2_set_size(e, dir, e->block_size);
 	return true;
 }
@@ -242,7 +249,7 @@ bool ext2_make_dir(ext2_disk *e, ext2_file *dir, u32 parent){
 static vfs_file_entry about(const ext2_file *file, const char *name, size_t length){
 	vfs_file_entry entry = {
 		.size = ext2_is_dir(file) ? 0 : ext2_size(file),
-		.directory = ext2_is_dir(file),
+		.directory = ext2_is_dir(file) ? VFS_ENTRY_DIRECTORY : ext2_is_link(file) ? VFS_ENTRY_LINK : VFS_ENTRY_FILE,
 		.time = file->i.mtime,
 	};
 	memcpy(entry.name, name, length);
@@ -282,7 +289,11 @@ int ext2_list(fs_disk *disk, const char *path, size_t first, vfs_file_entry *to,
 	ext2_disk *e = disk->fs;
 	struct list l = { .to = to, .skip = first, .max = max };
 	ext2_file file;
-	if(ext2_find(e, path, strlen(path), &file) != 1){
+	const size_t length = strlen(path);
+	if(ext2_find(e, path, length, &file) != 1){
+		return -1;
+	}
+	if(ext2_is_link(&file) && ext2_link(e, &file, length) != vfs_file_link){
 		return -1;
 	}
 	if(ext2_is_dir(&file)){

@@ -20,8 +20,11 @@ vfs_file_status ext2_read(fs_disk *disk, const char *path, u64 offset, void *to,
 	if(ext2_is_dir(&file)){
 		return vfs_file_is_directory;
 	}
+	if(ext2_is_link(&file)){
+		return ext2_link(e, &file, strlen(path));
+	}
 	if(!ext2_is_file(&file)){
-		return vfs_file_error; // (it's a link, or a device)
+		return vfs_file_error; // (it's a device)
 	}
 	*size = ext2_size(&file);
 	const u64 left = (offset < *size) ? *size - offset : 0;
@@ -182,7 +185,8 @@ static bool can_change(const ext2_file *file){
 }
 
 // Get an inode for something new
-static vfs_file_status make(ext2_disk *e, struct target *t, bool directory){
+static vfs_file_status make(ext2_disk *e, struct target *t, u16 mode){
+	const bool directory = (mode & MODE_TYPE) == MODE_DIR;
 	const u32 number = ext2_new_inode(e, t->dir.number, directory);
 	if(number == 0){
 		return e->failed ? vfs_file_error : vfs_file_full;
@@ -191,7 +195,7 @@ static vfs_file_status make(ext2_disk *e, struct target *t, bool directory){
 	t->file = (ext2_file){
 		.number = number,
 		.i = {
-			.mode = directory ? MODE_DIR | 0755 : MODE_FILE | 0644,
+			.mode = mode,
 			.links_count = directory ? 2 : 1,
 			.atime = now,
 			.ctime = now,
@@ -287,13 +291,13 @@ static vfs_file_status change_directory(ext2_disk *e, const vfs_file_ask *ask, s
 	if(!ext2_mark(e)){
 		return vfs_file_error;
 	}
-	const vfs_file_status status = make(e, t, true);
+	const vfs_file_status status = make(e, t, MODE_DIR | 0755);
 	if(status != vfs_file_ok){
 		return status;
 	}
 	t->dir.i.links_count++; // (for its "..")
 	return (ext2_make_dir(e, &t->file, t->dir.number) && ext2_write_inode(e, &t->file, true) && ext2_flush(e)
-		&& ext2_add_entry(e, &t->dir, t->name, t->file.number, true)) ? vfs_file_ok : vfs_file_error;
+		&& ext2_add_entry(e, &t->dir, t->name, &t->file)) ? vfs_file_ok : vfs_file_error;
 }
 
 static vfs_file_status change_file(ext2_disk *e, const vfs_file_ask *ask, struct target *t, u64 *size){
@@ -307,7 +311,10 @@ static vfs_file_status change_file(ext2_disk *e, const vfs_file_ask *ask, struct
 	if(is_new && (!(ask->flags & VFS_FILE_CREATE) || (ask->flags & VFS_FILE_DELETE))){
 		return vfs_file_not_found;
 	}
-	const bool changes_dir = is_new || (ask->flags & VFS_FILE_DELETE);
+	if(!is_new && ext2_is_link(&t->file) && !(ask->flags & VFS_FILE_DELETE)){
+		return ext2_link(e, &t->file, strlen(ask->path));
+	}
+	const bool changes_dir = is_new || (ask->flags & VFS_FILE_DELETE), link = (ask->flags & VFS_FILE_LINK);
 	if(!e->disk->writable || (!is_new && !can_change(&t->file)) || (changes_dir && !can_change(&t->dir))){
 		return vfs_file_read_only;
 	}
@@ -315,7 +322,7 @@ static vfs_file_status change_file(ext2_disk *e, const vfs_file_ask *ask, struct
 		return ext2_mark(e) ? delete(e, t) : vfs_file_error;
 	}
 	if(!is_new && !ext2_is_file(&t->file)){
-		return vfs_file_error; // (it's a link, or a device)
+		return vfs_file_error; // (it's a device)
 	}
 	const bool truncate = !is_new && (ask->flags & VFS_FILE_TRUNCATE) && (ext2_size(&t->file) > 0 || t->file.i.blocks > 0);
 	const u32 needed = blocks_needed(e, ask->count) + (is_new ? blocks_needed(e, 0) : 0);
@@ -326,7 +333,7 @@ static vfs_file_status change_file(ext2_disk *e, const vfs_file_ask *ask, struct
 		return vfs_file_error;
 	}
 	if(is_new){
-		const vfs_file_status status = make(e, t, false);
+		const vfs_file_status status = make(e, t, link ? MODE_LINK | 0777 : MODE_FILE | 0644);
 		if(status != vfs_file_ok){
 			return status;
 		}
@@ -339,7 +346,9 @@ static vfs_file_status change_file(ext2_disk *e, const vfs_file_ask *ask, struct
 		}
 	}
 	vfs_file_status status = vfs_file_ok;
-	if(ask->count > 0){
+	if(link){
+		status = ext2_set_link(e, &t->file, ask->data, ask->count) ? vfs_file_ok : vfs_file_error;
+	}else if(ask->count > 0){
 		status = write_data(e, &t->file, (ask->flags & VFS_FILE_APPEND) ? ext2_size(&t->file) : ask->offset, ask->data, ask->count);
 	}
 	if(status == vfs_file_full && is_new){
@@ -350,7 +359,7 @@ static vfs_file_status change_file(ext2_disk *e, const vfs_file_ask *ask, struct
 	}
 	t->file.i.mtime = t->file.i.ctime = time(NULL);
 	if(!ext2_write_inode(e, &t->file, is_new)
-	   || (is_new && (!ext2_flush(e) || !ext2_add_entry(e, &t->dir, t->name, t->file.number, false)))){
+	   || (is_new && (!ext2_flush(e) || !ext2_add_entry(e, &t->dir, t->name, &t->file)))){
 		return vfs_file_error;
 	}
 	*size = ext2_size(&t->file);
@@ -375,6 +384,7 @@ static vfs_file_status rename_file(ext2_disk *e, const vfs_file_ask *ask, struct
 	}
 	vfs_file_status status = find_target(e, path, directory, &to);
 	if(status != vfs_file_ok){
+		fs_link(0, ".", 1); // (VFS has followed this path's links, so it isn't to do that with the old one)
 		return status;
 	}
 	if(to.exists && to.file.number == from->file.number){
@@ -404,7 +414,7 @@ static vfs_file_status rename_file(ext2_disk *e, const vfs_file_ask *ask, struct
 		}
 	}
 	to.dir.i.links_count += moves; // (for its "..")
-	if(!ext2_add_entry(e, &to.dir, to.name, from->file.number, directory) || !ext2_flush(e)){
+	if(!ext2_add_entry(e, &to.dir, to.name, &from->file) || !ext2_flush(e)){
 		return vfs_file_error;
 	}
 	// (what we knew of the old one could have changed, if it's in the same directory)

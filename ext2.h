@@ -136,7 +136,6 @@ typedef struct {
 } ext2_entry;
 
 #define NAME_MAX_EXT2 255
-#define TYPE_FILE 1
 #define TYPE_DIR 2
 
 _Static_assert(sizeof(ext2_super) == 1024, "the superblock is 1024 bytes");
@@ -218,6 +217,10 @@ void ext2_set_size(ext2_disk *e, ext2_file *file, u64 size);
 u64 ext2_max_size(const ext2_disk *e);
 bool ext2_is_dir(const ext2_file *file);
 bool ext2_is_file(const ext2_file *file);
+bool ext2_is_link(const ext2_file *file);
+// The link's what's up to end in a path: get where it goes, and tell VFS
+vfs_file_status ext2_link(ext2_disk *e, const ext2_file *file, size_t end);
+bool ext2_set_link(ext2_disk *e, ext2_file *file, const char *to, size_t length); // (it's new)
 // Which block has this part of a file. 0: it's a hole (so it's all 0). NOTHING: we couldn't find out
 u32 ext2_find_block(ext2_disk *e, const ext2_file *file, u32 index);
 // The same, but it's made if it isn't there. (*made: it was, and what's in it needs to be written)
@@ -230,9 +233,10 @@ typedef int (*ext2_each)(ext2_disk *e, const ext2_entry *entry, const ext2_place
 int ext2_go_through(ext2_disk *e, const ext2_file *dir, ext2_each each, void *data);
 // These return 1: it did it, 0: it isn't there, -1: something's wrong
 int ext2_find_in(ext2_disk *e, const ext2_file *dir, const char *name, size_t length, u32 *number, ext2_place *place);
+// (if there's a link before the end of it, VFS is told, and it isn't there)
 int ext2_find(ext2_disk *e, const char *path, size_t length, ext2_file *file);
 int ext2_is_empty(ext2_disk *e, const ext2_file *dir);
-bool ext2_add_entry(ext2_disk *e, ext2_file *dir, const char *name, u32 number, bool directory);
+bool ext2_add_entry(ext2_disk *e, ext2_file *dir, const char *name, const ext2_file *file);
 bool ext2_remove_entry(ext2_disk *e, ext2_file *dir, const ext2_place *place);
 bool ext2_set_parent(ext2_disk *e, const ext2_file *dir, u32 parent); // change its ".."
 bool ext2_make_dir(ext2_disk *e, ext2_file *dir, u32 parent); // put "." and ".." in it
