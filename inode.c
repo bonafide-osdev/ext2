@@ -46,7 +46,7 @@ bool ext2_write_inode(ext2_disk *e, const ext2_file *file, bool is_new){
 		memset(to, 0, e->inode_size); // (it can be bigger than what we know)
 	}
 	memcpy(to, &file->i, sizeof(file->i));
-	ext2_changed(e, block);
+	ext2_changed_inodes(e, block);
 	return true;
 }
 

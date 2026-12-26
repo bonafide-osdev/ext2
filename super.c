@@ -165,6 +165,10 @@ void ext2_damaged(ext2_disk *e, const char *what){
 	}
 	e->failed = true;
 	if(e->disk->writable){
+		// (what's waiting to be written is from before that, unless it's part of a change)
+		if(!e->changing){
+			ext2_flush(e);
+		}
 		// (so others know too)
 		e->super.state = (e->super.state & ~STATE_VALID) | STATE_ERRORS;
 		write_super(e);

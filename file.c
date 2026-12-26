@@ -441,7 +441,10 @@ vfs_file_status ext2_write(fs_disk *disk, const vfs_file_ask *ask, u64 *size){
 	}else if(directory && status == vfs_file_exists && (renames || (ask->flags & VFS_FILE_DELETE))){
 		status = vfs_file_bad_name; // (the root one always stays)
 	}
-	if(e->changing && !ext2_flush(e)){
+	// What's written to a file that's there already can wait for ext2_tidy, as usually there's more to come. If the
+	// computer stops before that, what was added to the file is lost, but nothing else is
+	const bool only_data = !directory && t.exists && (ask->flags & (VFS_FILE_DELETE | VFS_FILE_TRUNCATE)) == 0;
+	if(e->changing && !(only_data && status == vfs_file_ok) && !ext2_flush(e)){
 		status = vfs_file_error;
 	}
 	if(status == vfs_file_error && e->changing){
@@ -449,5 +452,6 @@ vfs_file_status ext2_write(fs_disk *disk, const vfs_file_ask *ask, u64 *size){
 		ext2_damaged(e, "a change couldn't be finished");
 		ext2_forget(e, 0);
 	}
+	e->changing = false;
 	return status;
 }

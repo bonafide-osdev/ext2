@@ -29,12 +29,17 @@ bool ext2_write_blocks(ext2_disk *e, u32 block, u32 count, const void *from){
 	return true;
 }
 
-static bool write_one(ext2_disk *e, cached_block *c){
-	if(c->block != 0 && c->changed){
-		if(!ext2_write_blocks(e, c->block, 1, c->data)){
-			return false;
+bool ext2_flush(ext2_disk *e){
+	for(write_order order = WRITE_NEW; order <= WRITE_INODES; order++){
+		for(cached_block *c = e->cache; c < e->cache + CACHED; c++){
+			if(c->block == 0 || !c->changed || c->order != order){
+				continue;
+			}
+			if(!ext2_write_blocks(e, c->block, 1, c->data)){
+				return false;
+			}
+			c->changed = false;
 		}
-		c->changed = false;
 	}
 	return true;
 }
@@ -54,7 +59,7 @@ static cached_block *get(ext2_disk *e, u32 block, bool *here){
 			old = c;
 		}
 	}
-	if(!write_one(e, old)){
+	if(old->block != 0 && old->changed && !ext2_flush(e)){
 		return NULL;
 	}
 	old->block = 0;
@@ -73,7 +78,10 @@ u8 *ext2_get(ext2_disk *e, u32 block){
 	if(c == NULL || (!here && !ext2_read_blocks(e, block, 1, c->data))){
 		return NULL;
 	}
-	c->block = block;
+	if(!here){
+		c->block = block;
+		c->order = WRITE_OTHERS;
+	}
 	return c->data;
 }
 
@@ -86,24 +94,30 @@ u8 *ext2_get_new(ext2_disk *e, u32 block){
 	memset(c->data, 0, e->block_size);
 	c->block = block;
 	c->changed = true;
+	c->order = WRITE_NEW;
 	return c->data;
 }
 
-void ext2_changed(ext2_disk *e, const u8 *data){
-	for(cached_block *c = e->cache; c < e->cache + CACHED; c++){
-		if(c->data == data){
-			c->changed = true;
-		}
+static cached_block *find(ext2_disk *e, const u8 *data){
+	cached_block *c = e->cache;
+	while(c->data != data){
+		c++;
 	}
+	return c;
 }
 
-bool ext2_flush(ext2_disk *e){
-	for(cached_block *c = e->cache; c < e->cache + CACHED; c++){
-		if(!write_one(e, c)){
-			return false;
-		}
+void ext2_changed(ext2_disk *e, const u8 *data){
+	cached_block *c = find(e, data);
+	if(!c->changed){ // (or it could still be a new one)
+		c->order = WRITE_OTHERS;
 	}
-	return true;
+	c->changed = true;
+}
+
+void ext2_changed_inodes(ext2_disk *e, const u8 *data){
+	cached_block *c = find(e, data);
+	c->order = WRITE_INODES;
+	c->changed = true;
 }
 
 void ext2_forget(ext2_disk *e, u32 block){

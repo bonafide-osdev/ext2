@@ -148,9 +148,14 @@ _Static_assert(sizeof(ext2_group) == 32, "a group descriptor is 32 bytes");
 #define CACHED 32
 #define NOTHING 0xFFFFFFFF // what a block's number is if we couldn't find it
 
+// The order to write them in, so that nothing on the disk is about something that isn't there yet if the computer
+// stops: blocks that nothing on the disk uses yet, what uses those, and then the inodes that use them all
+typedef enum { WRITE_NEW, WRITE_OTHERS, WRITE_INODES } write_order;
+
 typedef struct {
 	u32 block; // (0: there isn't one here)
 	bool changed;
+	write_order order;
 	u32 last_use;
 	u8 *data;
 } cached_block;
@@ -195,7 +200,8 @@ void ext2_damaged(ext2_disk *e, const char *what); // it isn't how it should be,
 u8 *ext2_get(ext2_disk *e, u32 block);
 u8 *ext2_get_new(ext2_disk *e, u32 block); // the same, but it's all 0
 void ext2_changed(ext2_disk *e, const u8 *data); // it needs to be written
-bool ext2_flush(ext2_disk *e); // write them all
+void ext2_changed_inodes(ext2_disk *e, const u8 *data); // the same, for one that has inodes
+bool ext2_flush(ext2_disk *e); // write them all, in order
 void ext2_forget(ext2_disk *e, u32 block); // it's not one of those any more (0: none of them are)
 // Blocks that are part of files. from is NULL: it's all 0
 bool ext2_read_blocks(ext2_disk *e, u32 block, u32 count, void *to);
