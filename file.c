@@ -429,21 +429,37 @@ static vfs_file_status rename_file(ext2_disk *e, const vfs_file_ask *ask, struct
 	return (ext2_remove_entry(e, &from->dir, &from->place) && ext2_write_inode(e, &from->file, false)) ? vfs_file_ok : vfs_file_error;
 }
 
+// Say when it was changed
+static vfs_file_status set_time(ext2_disk *e, const vfs_file_ask *ask, struct target *t){
+	if(!t->exists){
+		return vfs_file_not_found;
+	}
+	if(!e->disk->writable || !can_change(&t->file)){
+		return vfs_file_read_only;
+	}
+	t->file.i.mtime = ask->offset;
+	t->file.i.ctime = time(NULL);
+	return (ext2_mark(e) && ext2_write_inode(e, &t->file, false)) ? vfs_file_ok : vfs_file_error;
+}
+
 vfs_file_status ext2_write(fs_disk *disk, const vfs_file_ask *ask, u64 *size){
 	static struct target t;
 	ext2_disk *e = disk->fs;
 	const bool renames = (ask->flags & VFS_FILE_RENAME) != 0;
-	const bool directory = renames || (ask->flags & VFS_FILE_DIRECTORY) != 0;
+	const bool sets_time = (ask->flags & VFS_FILE_TIME) != 0;
+	const bool directory = renames || sets_time || (ask->flags & VFS_FILE_DIRECTORY) != 0; // (it could be one)
 	e->changing = false;
 	vfs_file_status status = find_target(e, ask->path, directory, &t);
 	if(status == vfs_file_ok){
-		status = renames ? rename_file(e, ask, &t) : directory ? change_directory(e, ask, &t) : change_file(e, ask, &t, size);
+		status = renames ? rename_file(e, ask, &t) : sets_time ? set_time(e, ask, &t) : directory ? change_directory(e, ask, &t) : change_file(e, ask, &t, size);
+	}else if(sets_time && status == vfs_file_exists){
+		status = vfs_file_ok; // (nobody sees when the root one was)
 	}else if(directory && status == vfs_file_exists && (renames || (ask->flags & VFS_FILE_DELETE))){
 		status = vfs_file_bad_name; // (the root one always stays)
 	}
 	// What's written to a file that's there already can wait for ext2_tidy, as usually there's more to come. If the
 	// computer stops before that, what was added to the file is lost, but nothing else is
-	const bool only_data = !directory && t.exists && (ask->flags & (VFS_FILE_DELETE | VFS_FILE_TRUNCATE)) == 0;
+	const bool only_data = (!directory || sets_time) && t.exists && (ask->flags & (VFS_FILE_DELETE | VFS_FILE_TRUNCATE)) == 0;
 	if(e->changing && !(only_data && status == vfs_file_ok) && !ext2_flush(e)){
 		status = vfs_file_error;
 	}
