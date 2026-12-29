@@ -1,6 +1,6 @@
 //              ---- ext2.h ----
 // this source code (making up part of the EXT2 driver)
-// is copyright 2008 ScottNZ LTD, ALL RIGHTS RESERVED
+// is copyright 2008 Scott Parlane, ALL RIGHTS RESERVED
 // this code is covered by the BGL (BFOS Global License)
 
 #ifndef ext2_h
