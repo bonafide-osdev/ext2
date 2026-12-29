@@ -1,6 +1,6 @@
 //              ---- main.c ----
 // this source code (making up part of the EXT2 driver)
-// is copyright 2008 ScottNZ LTD, ALL RIGHTS RESERVED
+// is copyright 2008 Scott Parlane, ALL RIGHTS RESERVED
 // this code is covered by the BGL (BFOS Global License)
 
 // A driver for ext2, which Linux has. ext3 and ext4 are only for us if they don't have anything
