@@ -82,6 +82,10 @@ int ext2_find_in(ext2_disk *e, const ext2_file *dir, const char *name, size_t le
 	return s.number != 0;
 }
 
+vfs_file_status ext2_not_found(int found){
+	return (found == 0) ? vfs_file_not_found : (found == NOT_ALLOWED) ? vfs_file_not_allowed : vfs_file_error;
+}
+
 int ext2_find(ext2_disk *e, const char *path, size_t path_length, ext2_file *file){
 	const char *start = path, *end = path + path_length;
 	if(!ext2_read_inode(e, ROOT_INODE, file)){
@@ -104,6 +108,9 @@ int ext2_find(ext2_disk *e, const char *path, size_t path_length, ext2_file *fil
 		ext2_place place;
 		if(!ext2_is_dir(file)){
 			return 0;
+		}
+		if(!ext2_allowed(e, file, MAY_RUN)){
+			return NOT_ALLOWED;
 		}
 		const int r = ext2_find_in(e, file, path, length, &number, &place);
 		if(r != 1){
@@ -251,6 +258,8 @@ static vfs_file_entry about(const ext2_file *file, const char *name, size_t leng
 		.size = ext2_is_dir(file) ? 0 : ext2_size(file),
 		.directory = ext2_is_dir(file) ? VFS_ENTRY_DIRECTORY : ext2_is_link(file) ? VFS_ENTRY_LINK : VFS_ENTRY_FILE,
 		.time = file->i.mtime,
+		.owner = ext2_owner(file),
+		.mode = VFS_MODE_KNOWN | (file->i.mode & VFS_MODE_ALL),
 	};
 	memcpy(entry.name, name, length);
 	return entry;
@@ -290,13 +299,21 @@ int ext2_list(fs_disk *disk, const char *path, size_t first, vfs_file_entry *to,
 	struct list l = { .to = to, .skip = first, .max = max };
 	ext2_file file;
 	const size_t length = strlen(path);
-	if(ext2_find(e, path, length, &file) != 1){
-		return -1;
+	const int found = ext2_find(e, path, length, &file);
+	if(found != 1){
+		return (found == NOT_ALLOWED) ? -2 : -1;
 	}
 	if(ext2_is_link(&file) && ext2_link(e, &file, length) != vfs_file_link){
 		return -1;
 	}
-	if(ext2_is_dir(&file)){
+	if(ext2_is_dir(&file) && (disk->flags & VFS_FILE_ITSELF)){
+		if(first == 0 && max > 0){
+			to[l.count++] = about(&file, "", 0);
+		}
+	}else if(ext2_is_dir(&file)){
+		if(!ext2_allowed(e, &file, MAY_READ)){
+			return -2;
+		}
 		ext2_go_through(e, &file, list_one, &l);
 	}else if(first == 0 && max > 0){
 		const char *slash = strrchr(path, '/'), *name = (slash != NULL) ? slash + 1 : path;

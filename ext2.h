@@ -117,7 +117,10 @@ typedef struct {
 	u32 file_acl; // a block with its other attributes
 	u32 size_high; // (for files)
 	u32 faddr;
-	u8 osd2[12];
+	u32 fragment;
+	u16 uid_high;
+	u16 gid_high;
+	u32 osd2;
 } ext2_inode;
 
 #define ATTR_MAGIC 0xEA020000
@@ -215,6 +218,17 @@ void ext2_free_block(ext2_disk *e, u32 block);
 u32 ext2_new_inode(ext2_disk *e, u32 parent, bool directory);
 void ext2_free_inode(ext2_disk *e, u32 number, bool directory);
 
+// owner.c
+#define MAY_READ 4
+#define MAY_WRITE 2
+#define MAY_RUN 1 // (for a directory: use what's in it)
+u32 ext2_owner(const ext2_file *file);
+void ext2_set_owner(ext2_file *file, u32 user);
+bool ext2_allowed(const ext2_disk *e, const ext2_file *file, u32 what); // can whoever's asking do all of these ?
+// Can they take this out of its directory ?
+bool ext2_can_remove(const ext2_disk *e, const ext2_file *dir, const ext2_file *file);
+bool ext2_is_owner(const ext2_disk *e, const ext2_file *file); // can they say who else can use it ?
+
 // inode.c
 bool ext2_read_inode(ext2_disk *e, u32 number, ext2_file *file);
 bool ext2_write_inode(ext2_disk *e, const ext2_file *file, bool is_new);
@@ -237,10 +251,12 @@ bool ext2_free_blocks(ext2_disk *e, ext2_file *file); // all of them. (Its inode
 // Go through a directory. 1: carry on. 0: stop. -1: something's wrong
 typedef int (*ext2_each)(ext2_disk *e, const ext2_entry *entry, const ext2_place *place, void *data);
 int ext2_go_through(ext2_disk *e, const ext2_file *dir, ext2_each each, void *data);
-// These return 1: it did it, 0: it isn't there, -1: something's wrong
+// These return 1: it did it, 0: it isn't there, -1: something's wrong, NOT_ALLOWED: whoever's asking can't look
+#define NOT_ALLOWED -2
 int ext2_find_in(ext2_disk *e, const ext2_file *dir, const char *name, size_t length, u32 *number, ext2_place *place);
 // (if there's a link before the end of it, VFS is told, and it isn't there)
 int ext2_find(ext2_disk *e, const char *path, size_t length, ext2_file *file);
+vfs_file_status ext2_not_found(int found); // what to say if ext2_find didn't
 int ext2_is_empty(ext2_disk *e, const ext2_file *dir);
 bool ext2_add_entry(ext2_disk *e, ext2_file *dir, const char *name, const ext2_file *file);
 bool ext2_remove_entry(ext2_disk *e, ext2_file *dir, const ext2_place *place);
