@@ -34,6 +34,7 @@ typedef struct {
 	u32 error;
 	// (JOURNAL_SUPER_2 only)
 	u32 feature_compat, feature_incompat, feature_ro_compat;
+	u8 id[16];
 } journal_super;
 
 // (JOURNAL_BLOCKS) these are after the header, and the blocks themselves are after that block
@@ -223,30 +224,37 @@ static bool replay(journal *j, u32 *first_block, journal_super *s){
 	if(!go_through(j, s, WRITE) || !fs_disk_sync(j->e->disk)){
 		return false;
 	}
-	printf("EXT2: it wasn't finished with properly, so what's in its journal has been done again (changes: %u, blocks: %u)\n",
-		(unsigned)(j->end - big(s->sequence)), (unsigned)j->written);
+	if(j->end != big(s->sequence)){
+		printf("EXT2: it wasn't finished with properly, so what's in its journal has been done again (changes: %u, blocks: %u)\n",
+			(unsigned)(j->end - big(s->sequence)), (unsigned)j->written);
+	}
 	s->sequence = big(j->end + 1);
 	s->start = 0;
 	const u32 block = ext2_find_block(j->e, &j->file, 0);
 	return block != 0 && block != NOTHING && ext2_write_blocks(j->e, block, 1, first_block) && fs_disk_sync(j->e->disk);
 }
 
-bool ext2_replay(ext2_disk *e){
-	static u32 first_block[BLOCK_MAX / sizeof(u32)];
-	journal_super *s = (journal_super *)first_block;
-	journal j = { .e = e };
+// Find it, and get what it says about itself
+static bool open_journal(ext2_disk *e, journal *j, journal_super *s){
 	if(!(e->super.feature_compat & COMPAT_JOURNAL) || e->super.journal_inode == 0){
 		printf("EXT2: its journal is on another disk\n");
 		return false;
 	}
-	if(!ext2_read_inode(e, e->super.journal_inode, &j.file) || !ext2_is_file(&j.file) || (j.file.i.flags & FLAG_EXTENTS)
-	   || !read_block(&j, 0, first_block)){
+	if(!ext2_read_inode(e, e->super.journal_inode, &j->file) || !ext2_is_file(&j->file) || !read_block(j, 0, s)){
 		printf("EXT2: couldn't read its journal\n");
 		return false;
 	}
-	j.first = big(s->first);
-	j.count = big(s->count);
-	if(!check(&j, s)){
+	j->first = big(s->first);
+	j->count = big(s->count);
+	return check(j, s);
+}
+
+static u32 first_block[BLOCK_MAX / sizeof(u32)];
+
+bool ext2_replay(ext2_disk *e){
+	journal_super *s = (journal_super *)first_block;
+	journal j = { .e = e };
+	if(!open_journal(e, &j, s)){
 		return false;
 	}
 	const bool ok = (s->start == 0) || replay(&j, first_block, s);
@@ -259,19 +267,228 @@ bool ext2_replay(ext2_disk *e){
 	return ok && !e->failed;
 }
 
+// ---- Writing to it ----
+
+bool ext2_open_journal(ext2_disk *e){
+	journal_super *s = (journal_super *)first_block;
+	journal j = { .e = e };
+	if(!open_journal(e, &j, s)){
+		return false;
+	}
+	if(s->start != 0 || j.count - j.first < JOURNAL_USED){
+		printf("EXT2: its journal %s\n", (s->start != 0) ? "isn't empty" : "is too small");
+		return false;
+	}
+	ext2_journal *new = calloc(1, sizeof(*new) + e->group_count * sizeof(bool));
+	if(new == NULL){
+		printf("EXT2: there isn't enough memory for its journal\n");
+		return false;
+	}
+	for(u32 i = 0; i < JOURNAL_USED; i++){
+		new->blocks[i] = ext2_find_block(e, &j.file, (i == 0) ? 0 : j.first + i - 1);
+		if(!ext2_is_block(e, new->blocks[i])){ // (or it's 0 or NOTHING)
+			printf("EXT2: part of its journal isn't there\n");
+			free(new);
+			return false;
+		}
+	}
+	if(!ext2_make_cache(e, CACHED_JOURNAL)){
+		printf("EXT2: there isn't enough memory for its journal\n");
+		free(new);
+		return false;
+	}
+	new->first = j.first;
+	new->sequence = big(s->sequence);
+	new->most = CHANGED_MAX;
+	e->journal = new;
+	return true;
+}
+
+// Say where the first change in it would be. (start is 0: there isn't one)
+static bool set_start(ext2_disk *e, u32 start){
+	journal_super *s = (journal_super *)first_block;
+	if(!ext2_read_blocks(e, e->journal->blocks[0], 1, first_block)){
+		return false;
+	}
+	s->sequence = big(e->journal->sequence);
+	s->start = big(start);
+	return ext2_write_blocks(e, e->journal->blocks[0], 1, first_block);
+}
+
+bool ext2_begin_journal(ext2_disk *e){
+	return set_start(e, e->journal->first);
+}
+
+bool ext2_end_journal(ext2_disk *e){
+	return set_start(e, 0) && fs_disk_sync(e->disk);
+}
+
+static u32 count_changed(const ext2_disk *e){
+	u32 count = 0;
+	for(u32 i = 0; i < e->cached; i++){
+		count += (e->cache[i].block != 0 && e->cache[i].changed);
+	}
+	return count;
+}
+
+bool ext2_is_full(const ext2_disk *e){
+	const ext2_journal *j = e->journal;
+	return j != NULL && (j->freed_count >= FREED_MAX - 64 || count_changed(e) + j->freed_groups >= j->most);
+}
+
+bool ext2_end_change(ext2_disk *e){
+	return !ext2_is_full(e) || ext2_commit(e);
+}
+
+// Everything that has to be written at once
+typedef struct {
+	u32 block;
+	const void *data;
+} changed_block;
+
+static u32 list_changed(ext2_disk *e, changed_block *list, u32 max){
+	static u8 super[BLOCK_MAX];
+	const u32 first = e->super.first_data_block;
+	u32 count = 0;
+	for(const cached_block *c = e->cache; c < e->cache + e->cached; c++){
+		if(c->block != 0 && c->changed){
+			if(count == max){
+				return 0;
+			}
+			list[count++] = (changed_block){ c->block, c->data };
+		}
+	}
+	for(u32 i = 0; i < ext2_group_blocks(e); i++){
+		if(e->groups_changed[i]){
+			if(count == max){
+				return 0;
+			}
+			list[count++] = (changed_block){ first + 1 + i, (const u8 *)e->groups + (size_t)i * e->block_size };
+		}
+	}
+	// (it has how much is free, and which file isn't finished with)
+	if(count == max || !ext2_read_blocks(e, first, 1, super)){
+		return 0;
+	}
+	ext2_count_free(e);
+	memcpy(super + SUPER_AT - first * e->block_size, &e->super, sizeof(e->super));
+	list[count++] = (changed_block){ first, super };
+	return count;
+}
+
+// Write those to the journal, but not yet that they're all there. Returns how much of it they used, or 0
+static u32 write_changes(ext2_disk *e, const changed_block *list, u32 count, const journal_super *s){
+	static u32 data[BLOCK_MAX / sizeof(u32)];
+	const u32 *blocks = e->journal->blocks;
+	const u32 in_each = (e->block_size - sizeof(journal_header) - sizeof(s->id)) / sizeof(journal_tag);
+	u32 at = 1;
+	for(u32 done = 0; done < count; ){
+		const u32 now = (count - done < in_each) ? count - done : in_each;
+		if(at + 1 + now >= JOURNAL_USED){
+			return 0;
+		}
+		memset(data, 0, sizeof(data));
+		*(journal_header *)data = (journal_header){ big(JOURNAL_MAGIC), big(JOURNAL_BLOCKS), big(e->journal->sequence) };
+		u8 *to = (u8 *)data + sizeof(journal_header);
+		for(u32 i = 0; i < now; i++){
+			const bool escaped = (*(const u32 *)list[done + i].data == big(JOURNAL_MAGIC));
+			const u32 flags = (escaped ? TAG_ESCAPED : 0) | ((i > 0) ? TAG_SAME_ID : 0) | ((i == now - 1) ? TAG_LAST : 0);
+			const journal_tag tag = { big(list[done + i].block), big(flags) };
+			memcpy(to, &tag, sizeof(tag));
+			to += sizeof(tag);
+			if(i == 0){
+				memcpy(to, s->id, sizeof(s->id));
+				to += sizeof(s->id);
+			}
+		}
+		if(!ext2_write_blocks(e, blocks[at++], 1, data)){
+			return 0;
+		}
+		for(u32 i = 0; i < now; i++, done++){
+			memcpy(data, list[done].data, e->block_size);
+			if(data[0] == big(JOURNAL_MAGIC)){
+				data[0] = 0;
+			}
+			if(!ext2_write_blocks(e, blocks[at++], 1, data)){
+				return 0;
+			}
+		}
+	}
+	return at;
+}
+
+static bool commit(ext2_disk *e){
+	static changed_block list[JOURNAL_USED];
+	static u32 last[BLOCK_MAX / sizeof(u32)];
+	ext2_free_waiting(e);
+	const u32 count = e->failed ? 0 : list_changed(e, list, JOURNAL_USED);
+	// What's in the files has to be there first, and so does what the last one of these did
+	if(count == 0 || !fs_disk_sync(e->disk) || !ext2_read_blocks(e, e->journal->blocks[0], 1, first_block)){
+		return false;
+	}
+	const u32 at = write_changes(e, list, count, (const journal_super *)first_block);
+	if(at == 0 || !fs_disk_sync(e->disk)){
+		return false;
+	}
+	// This is what makes it happen
+	*(journal_header *)last = (journal_header){ big(JOURNAL_MAGIC), big(JOURNAL_COMMIT), big(e->journal->sequence) };
+	if(!ext2_write_blocks(e, e->journal->blocks[at], 1, last) || !fs_disk_sync(e->disk)){
+		return false;
+	}
+	for(u32 i = 0; i < count; i++){
+		if(!ext2_write_blocks(e, list[i].block, 1, list[i].data)){
+			return false;
+		}
+	}
+	if(!fs_disk_sync(e->disk)){
+		return false;
+	}
+	e->journal->sequence++;
+	return set_start(e, e->journal->first);
+}
+
+bool ext2_commit(ext2_disk *e){
+	if(e->failed || !e->disk->writable){
+		return false;
+	}
+	bool groups = false;
+	for(u32 i = 0; i < ext2_group_blocks(e); i++){
+		groups = groups || e->groups_changed[i];
+	}
+	if(!groups && e->journal->freed_count == 0 && count_changed(e) == 0){
+		return true;
+	}
+	const bool was_changing = e->changing;
+	e->changing = true;
+	const bool ok = commit(e);
+	if(ok){
+		for(u32 i = 0; i < e->cached; i++){
+			e->cache[i].changed = false;
+		}
+		memset(e->groups_changed, 0, ext2_group_blocks(e) * sizeof(bool));
+	}else{
+		ext2_damaged(e, "its journal couldn't be written to");
+	}
+	e->changing = was_changing;
+	return ok;
+}
+
 // ---- Files that weren't finished with ----
 
 // It was deleted while something had it open, or it was being made shorter
 static bool finish_orphan(ext2_disk *e, ext2_file *file){
 	if(file->i.links_count > 0){
+		if(ext2_is_file(file) && !ext2_trim(e, file)){
+			return false;
+		}
 		file->i.dtime = 0;
-		return (!ext2_is_file(file) || ext2_trim(e, file)) && ext2_write_inode(e, file, false);
+		return ext2_write_inode(e, file, false);
 	}
 	const bool directory = ext2_is_dir(file);
-	file->i.dtime = time(NULL);
 	if(!ext2_free_blocks(e, file) || !ext2_free_attrs(e, file)){
 		return false;
 	}
+	file->i.dtime = time(NULL); // (until now this was the next one, in case it stops again)
 	file->i.blocks = 0;
 	if(!ext2_write_inode(e, file, false)){
 		return false;
@@ -301,7 +518,10 @@ bool ext2_finish_orphans(ext2_disk *e){
 		ok = count++ < e->super.inodes_count && read_orphan(e, e->super.last_orphan, &file);
 		const u32 next = ok ? file.i.dtime : 0;
 		ok = ok && finish_orphan(e, &file);
-		e->super.last_orphan = ok ? next : e->super.last_orphan;
+		if(ok){
+			e->super.last_orphan = next;
+			ok = (e->journal == NULL) || ext2_end_change(e);
+		}
 	}
 	if(!ok){
 		ext2_damaged(e, "it has a file that couldn't be finished with");

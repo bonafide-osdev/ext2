@@ -6,6 +6,7 @@
 // The blocks that aren't part of a file, as they're often used again: bitmaps, inodes, directories,
 // and those that have the numbers of others
 
+#include "stdlib.h"
 #include "string.h"
 
 #include "ext2.h"
@@ -29,9 +30,32 @@ bool ext2_write_blocks(ext2_disk *e, u32 block, u32 count, const void *from){
 	return true;
 }
 
+bool ext2_make_cache(ext2_disk *e, u32 count){
+	cached_block *cache = calloc(count, sizeof(*cache));
+	u8 *data = malloc((size_t)count * e->block_size);
+	if(cache == NULL || data == NULL){
+		free(cache);
+		free(data);
+		return false;
+	}
+	for(u32 i = 0; i < count; i++){
+		cache[i].data = data + (size_t)i * e->block_size;
+	}
+	if(e->cache != NULL){
+		free(e->cache[0].data);
+		free(e->cache);
+	}
+	e->cache = cache;
+	e->cached = count;
+	return true;
+}
+
 bool ext2_flush(ext2_disk *e){
+	if(e->journal != NULL){
+		return true;
+	}
 	for(write_order order = WRITE_NEW; order <= WRITE_INODES; order++){
-		for(cached_block *c = e->cache; c < e->cache + CACHED; c++){
+		for(cached_block *c = e->cache; c < e->cache + e->cached; c++){
 			if(c->block == 0 || !c->changed || c->order != order){
 				continue;
 			}
@@ -46,20 +70,22 @@ bool ext2_flush(ext2_disk *e){
 
 // Get somewhere for a block. It's the one that hasn't been used for the longest
 static cached_block *get(ext2_disk *e, u32 block, bool *here){
-	cached_block *old = &e->cache[0];
+	cached_block *old = NULL;
 	*here = false;
-	for(cached_block *c = e->cache; c < e->cache + CACHED; c++){
+	for(cached_block *c = e->cache; c < e->cache + e->cached; c++){
 		if(c->block == block){
 			c->last_use = ++e->uses;
 			*here = true;
 			return c;
 		}
-		const u32 use = (c->block == 0) ? 0 : c->last_use;
-		if(use < ((old->block == 0) ? 0 : old->last_use)){
+		if(e->journal != NULL && c->changed){
+			continue; // (it can't be written yet)
+		}
+		if(old == NULL || (old->block != 0 && (c->block == 0 || c->last_use < old->last_use))){
 			old = c;
 		}
 	}
-	if(old->block != 0 && old->changed && !ext2_flush(e)){
+	if(old == NULL || (old->block != 0 && old->changed && !ext2_flush(e))){
 		return NULL;
 	}
 	old->block = 0;
@@ -121,7 +147,7 @@ void ext2_changed_inodes(ext2_disk *e, const u8 *data){
 }
 
 void ext2_forget(ext2_disk *e, u32 block){
-	for(cached_block *c = e->cache; c < e->cache + CACHED; c++){
+	for(cached_block *c = e->cache; c < e->cache + e->cached; c++){
 		if(block == 0 || c->block == block){
 			c->block = 0;
 			c->changed = false;
