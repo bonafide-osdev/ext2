@@ -15,8 +15,8 @@ static bool check_super(const ext2_super *s, const fs_disk *disk){
 	if(s->magic != EXT2_MAGIC){
 		return false;
 	}
-	if(s->rev_level > REV_DYNAMIC || (s->rev_level == REV_DYNAMIC && (s->feature_incompat & ~INCOMPAT_FILETYPE) != 0)){
-		// (this is what ext3 has if it wasn't finished with properly, and ext4 always has)
+	if(s->rev_level > REV_DYNAMIC || (s->rev_level == REV_DYNAMIC && (s->feature_incompat & ~(INCOMPAT_FILETYPE | INCOMPAT_RECOVER)) != 0)){
+		// (ext4 always has)
 		printf("EXT2: it has something that we don't know (0x%x)\n", (unsigned)s->feature_incompat);
 		return false;
 	}
@@ -82,6 +82,30 @@ static u32 group_blocks(const ext2_disk *e){
 	return (e->group_count * sizeof(ext2_group) + e->block_size - 1) / e->block_size;
 }
 
+// Get the superblock and the groups again, as they could have been in the journal
+static bool read_again(ext2_disk *e){
+	const ext2_super old = e->super;
+	const ext2_super *s = &e->super;
+	return read_super(e) && check_super(s, e->disk) && s->log_block_size == old.log_block_size && s->blocks_count == old.blocks_count
+		&& s->inodes_count == old.inodes_count && s->inodes_per_group == old.inodes_per_group && s->blocks_per_group == old.blocks_per_group
+		&& s->rev_level == old.rev_level && s->inode_size == old.inode_size
+		&& ext2_read_blocks(e, s->first_data_block + 1, group_blocks(e), e->groups);
+}
+
+// It has a journal that has to be used first
+static bool recover(ext2_disk *e){
+	if(!e->disk->writable){
+		printf("EXT2: it wasn't finished with properly, and we can't write to it to put that right\n");
+		return false;
+	}
+	if(!ext2_replay(e) || !read_again(e)){
+		return false;
+	}
+	e->super.feature_incompat &= ~INCOMPAT_RECOVER;
+	return write_super(e) && fs_disk_sync(e->disk);
+}
+
+
 static bool check_groups(const ext2_disk *e){
 	const u32 table = ((u64)e->super.inodes_per_group * e->inode_size + e->block_size - 1) / e->block_size;
 	for(u32 i = 0; i < e->group_count; i++){
@@ -132,6 +156,11 @@ bool ext2_start(fs_disk *disk){
 		stop(e);
 		return false;
 	}
+	if(s->rev_level != REV_OLD && (s->feature_incompat & INCOMPAT_RECOVER) && (!recover(e) || !check_groups(e))){
+		printf("EXT2: so it can't be used until e2fsck has fixed it\n");
+		stop(e);
+		return false;
+	}
 	const char *why = NULL;
 	if(!(s->state & STATE_VALID) || (s->state & STATE_ERRORS)){
 		why = "it wasn't finished with properly, so it needs e2fsck";
@@ -143,6 +172,9 @@ bool ext2_start(fs_disk *disk){
 		disk->writable = false;
 	}
 	disk->fs = e;
+	if(disk->writable && s->rev_level != REV_OLD && (s->feature_compat & COMPAT_JOURNAL) && s->last_orphan != 0){
+		ext2_finish_orphans(e); // (it's read-only if that doesn't work)
+	}
 	printf("EXT2: found '%.16s', with %u blocks of %u bytes in %u groups\n", (s->rev_level == REV_OLD) ? "" : s->volume_name,
 		(unsigned)s->blocks_count, (unsigned)e->block_size, (unsigned)e->group_count);
 	return true;

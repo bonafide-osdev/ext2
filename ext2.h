@@ -28,7 +28,9 @@
 
 // feature_compat
 #define COMPAT_ATTRIBUTES 0x08 // there can be files with other attributes
+#define COMPAT_JOURNAL 0x04 // it's an ext3
 // feature_incompat: we can't use one that has any others
+#define INCOMPAT_RECOVER 0x04 // what's in its journal has to be written before it's used
 #define INCOMPAT_FILETYPE 0x02 // directory entries say what they're for
 // feature_ro_compat: we can't write to one that has any others
 #define RO_SPARSE_SUPER 0x01 // not every group has a copy of the superblock
@@ -71,7 +73,13 @@ typedef struct {
 	char volume_name[16];
 	char last_mounted[64];
 	u32 algorithm_usage_bitmap;
-	u32 reserved[205];
+	u8 prealloc[2];
+	u16 reserved_groups;
+	u8 journal_uuid[16];
+	u32 journal_inode; // (COMPAT_JOURNAL) the file that it's in
+	u32 journal_device; // (or it's on another disk)
+	u32 last_orphan; // an inode that has something to be finished: its dtime is the next one
+	u32 reserved[197];
 } ext2_super;
 
 typedef struct {
@@ -220,6 +228,12 @@ void ext2_forget(ext2_disk *e, u32 block); // it's not one of those any more (0:
 bool ext2_read_blocks(ext2_disk *e, u32 block, u32 count, void *to);
 bool ext2_write_blocks(ext2_disk *e, u32 block, u32 count, const void *from);
 
+// journal.c
+// (ext3) It wasn't finished with, so do what its journal says. false: we can't, so it can't be used
+bool ext2_replay(ext2_disk *e);
+// Then finish with the files that were being deleted, or made shorter. false: it's damaged
+bool ext2_finish_orphans(ext2_disk *e);
+
 // alloc.c
 bool ext2_is_block(const ext2_disk *e, u32 block); // could it be part of a file ?
 bool ext2_has_room(const ext2_disk *e, u32 blocks);
@@ -272,6 +286,7 @@ u32 ext2_find_block(ext2_disk *e, const ext2_file *file, u32 index);
 // The same, but it's made if it isn't there. (*made: it was, and what's in it needs to be written)
 u32 ext2_make_block(ext2_disk *e, ext2_file *file, u32 index, bool *made);
 bool ext2_free_blocks(ext2_disk *e, ext2_file *file); // all of them. (Its inode's written first)
+bool ext2_trim(ext2_disk *e, ext2_file *file); // those that are after its end. (Its inode has to be written after this)
 
 // dir.c
 // Go through a directory. 1: carry on. 0: stop. -1: something's wrong
