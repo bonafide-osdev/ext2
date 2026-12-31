@@ -266,3 +266,69 @@ bool ext2_free_blocks(ext2_disk *e, ext2_file *file){
 	}
 	return !e->failed && e->disk->writable;
 }
+
+// Free what's in one of those that isn't in the first 'keep' blocks of the file. start is which of them it starts with. *number is 0
+// if that's all of it. Returns how many were freed
+static u32 trim_tree(ext2_disk *e, u32 *number, int levels, u64 start, u64 keep){
+	const u32 each = e->block_size / sizeof(u32);
+	u32 freed = 0;
+	u64 part = 1; // (how much of the file each of its numbers is for)
+	for(int i = 1; i < levels; i++){
+		part *= each;
+	}
+	if(*number == 0 || start + ((levels > 0) ? part * each : 1) <= keep){
+		return 0;
+	}
+	for(u32 i = 0; levels > 0 && i < each && !e->failed; i++){
+		u8 *numbers = ext2_get(e, *number); // (it might not be there after each one)
+		if(numbers == NULL){
+			return freed;
+		}
+		const u32 was = ((u32 *)numbers)[i];
+		u32 now = was;
+		freed += trim_tree(e, &now, levels - 1, start + i * part, keep);
+		if(now != was){
+			numbers = ext2_get(e, *number);
+			if(numbers == NULL){
+				return freed;
+			}
+			((u32 *)numbers)[i] = now;
+			ext2_changed(e, numbers);
+		}
+	}
+	if(start >= keep && !e->failed){
+		ext2_free_block(e, *number);
+		*number = 0;
+		freed++;
+	}
+	return freed;
+}
+
+bool ext2_trim(ext2_disk *e, ext2_file *file){
+	const u32 each = e->block_size / sizeof(u32), in_last = ext2_size(file) % e->block_size;
+	const u64 keep = (ext2_size(file) + e->block_size - 1) / e->block_size;
+	u64 start = DIRECT_BLOCKS, size = each;
+	u32 freed = 0;
+	for(u32 i = 0; i < DIRECT_BLOCKS + LEVELS && !e->failed; i++){
+		const int levels = (i < DIRECT_BLOCKS) ? 0 : i - DIRECT_BLOCKS + 1;
+		freed += trim_tree(e, &file->i.block[i], levels, (levels == 0) ? i : start, keep);
+		if(levels > 0){
+			start += size;
+			size *= each;
+		}
+	}
+	file->i.blocks -= freed * (e->block_size / 512);
+	// (if it's made longer again, what's after the end has to be 0)
+	const u32 last = (in_last != 0 && !e->failed) ? ext2_find_block(e, file, keep - 1) : 0;
+	static u8 data[BLOCK_MAX];
+	if(last != 0 && last != NOTHING){
+		if(!ext2_read_blocks(e, last, 1, data)){
+			return false;
+		}
+		memset(data + in_last, 0, e->block_size - in_last);
+		if(!ext2_write_blocks(e, last, 1, data)){
+			return false;
+		}
+	}
+	return !e->failed && last != NOTHING;
+}
