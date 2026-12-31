@@ -26,6 +26,8 @@
 #define OLD_FIRST_INODE 11
 #define ROOT_INODE 2
 
+// feature_compat
+#define COMPAT_ATTRIBUTES 0x08 // there can be files with other attributes
 // feature_incompat: we can't use one that has any others
 #define INCOMPAT_FILETYPE 0x02 // directory entries say what they're for
 // feature_ro_compat: we can't write to one that has any others
@@ -124,9 +126,17 @@ typedef struct {
 } ext2_inode;
 
 #define ATTR_MAGIC 0xEA020000
+// which attribute
+#define ATTR_ACL 2 // who can use it
+#define ATTR_NEW_ACL 3 // (for a directory) and what's made in it
+#define ATTR_MAX 1024 // (the most that we'd use of one)
 typedef struct {
 	u32 magic;
 	u32 refcount; // how many inodes have it
+	u32 blocks; // (always 1)
+	u32 hash;
+	u32 checksum; // (ext4's)
+	u32 pad[3];
 } ext2_attr;
 
 // (its size is a multiple of 4)
@@ -224,12 +234,28 @@ void ext2_free_inode(ext2_disk *e, u32 number, bool directory);
 #define MAY_RUN 1 // (for a directory: use what's in it)
 u32 ext2_owner(const ext2_file *file);
 void ext2_set_owner(ext2_file *file, u32 user);
-bool ext2_allowed(const ext2_disk *e, const ext2_file *file, u32 what); // can whoever's asking do all of these ?
+bool ext2_allowed(ext2_disk *e, const ext2_file *file, u32 what); // can whoever's asking do all of these ?
 // Can they take this out of its directory ?
-bool ext2_can_remove(const ext2_disk *e, const ext2_file *dir, const ext2_file *file);
+bool ext2_can_remove(ext2_disk *e, const ext2_file *dir, const ext2_file *file);
 bool ext2_is_owner(const ext2_disk *e, const ext2_file *file); // can they say who else can use it ?
 
+vfs_file_status ext2_set_mode(ext2_disk *e, ext2_file *file, u32 mode);
+// Something new has its mode, but for what it gets from its directory. (Its inode has to have been written)
+vfs_file_status ext2_inherit(ext2_disk *e, const ext2_file *dir, ext2_file *file, u32 mode, u32 not);
+// Which other users can use it. Returns how many, or -1
+int ext2_get_shares(ext2_disk *e, const ext2_file *file, vfs_share *to, size_t max);
+bool ext2_good_shares(const ext2_file *file, const vfs_share *shares, size_t count); // do these make sense ?
+vfs_file_status ext2_set_shares(ext2_disk *e, ext2_file *file, const vfs_share *shares, size_t count);
+
+// attr.c
+// Get one of a file's other attributes. Returns its size, 0: it doesn't have it, or -1
+int ext2_get_attr(ext2_disk *e, const ext2_file *file, u8 kind, u8 *to, u32 max);
+// Change it (size is 0: take it away). The inode has to be written after this
+vfs_file_status ext2_set_attr(ext2_disk *e, ext2_file *file, u8 kind, const u8 *value, u32 size);
+bool ext2_free_attrs(ext2_disk *e, ext2_file *file); // all of them (that aren't after the inode)
+
 // inode.c
+u8 *ext2_raw_inode(ext2_disk *e, u32 number, u8 **block); // all of it, and the block that it's in
 bool ext2_read_inode(ext2_disk *e, u32 number, ext2_file *file);
 bool ext2_write_inode(ext2_disk *e, const ext2_file *file, bool is_new);
 u64 ext2_size(const ext2_file *file);

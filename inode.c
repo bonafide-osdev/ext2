@@ -11,7 +11,7 @@
 #include "ext2.h"
 
 // Find the block that an inode's in, and where. NULL: we can't
-static u8 *find(ext2_disk *e, u32 number, u8 **block){
+u8 *ext2_raw_inode(ext2_disk *e, u32 number, u8 **block){
 	if(number == 0 || number > e->super.inodes_count){
 		ext2_damaged(e, "it uses an inode that isn't there");
 		return NULL;
@@ -24,7 +24,7 @@ static u8 *find(ext2_disk *e, u32 number, u8 **block){
 
 bool ext2_read_inode(ext2_disk *e, u32 number, ext2_file *file){
 	u8 *block;
-	const u8 *from = find(e, number, &block);
+	const u8 *from = ext2_raw_inode(e, number, &block);
 	if(from == NULL){
 		return false;
 	}
@@ -38,7 +38,7 @@ bool ext2_read_inode(ext2_disk *e, u32 number, ext2_file *file){
 }
 
 bool ext2_write_inode(ext2_disk *e, const ext2_file *file, bool is_new){
-	u8 *block, *to = find(e, file->number, &block);
+	u8 *block, *to = ext2_raw_inode(e, file->number, &block);
 	if(to == NULL){
 		return false;
 	}
