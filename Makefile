@@ -1,5 +1,5 @@
 MODULE_NAME = ext2
-C_CODE = main.c owner.c super.c cache.c alloc.c inode.c dir.c file.c
+C_CODE = main.c attr.c owner.c super.c cache.c alloc.c inode.c dir.c file.c
 ASM_CODE =
 CLEAN =
 ALL_TARGETS =
