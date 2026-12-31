@@ -15,7 +15,7 @@ vfs_file_status ext2_read(fs_disk *disk, const char *path, u64 offset, void *to,
 	ext2_file file;
 	const int found = ext2_find(e, path, strlen(path), &file);
 	if(found != 1){
-		return (found == 0) ? vfs_file_not_found : vfs_file_error;
+		return ext2_not_found(found);
 	}
 	if(ext2_is_dir(&file)){
 		return vfs_file_is_directory;
@@ -25,6 +25,9 @@ vfs_file_status ext2_read(fs_disk *disk, const char *path, u64 offset, void *to,
 	}
 	if(!ext2_is_file(&file)){
 		return vfs_file_error; // (it's a device)
+	}
+	if(*count > 0 && !ext2_allowed(e, &file, MAY_READ)){
+		return vfs_file_not_allowed; // (anyone who can get to it can ask how big it is)
 	}
 	*size = ext2_size(&file);
 	const u64 left = (offset < *size) ? *size - offset : 0;
@@ -163,13 +166,16 @@ static vfs_file_status find_target(ext2_disk *e, const char *path, bool director
 	const size_t length = strlen(t->name);
 	const int found = ext2_find(e, t->path, t->name - t->path, &t->dir);
 	if(found != 1){
-		return (found == 0) ? vfs_file_not_found : vfs_file_error;
+		return ext2_not_found(found);
 	}
 	if(length == 0){
 		return directory ? vfs_file_exists : vfs_file_is_directory; // (it's the root one)
 	}
 	if(length > NAME_MAX_EXT2 || strcmp(t->name, ".") == 0 || strcmp(t->name, "..") == 0){
 		return vfs_file_bad_name;
+	}
+	if(!ext2_allowed(e, &t->dir, MAY_RUN)){
+		return vfs_file_not_allowed;
 	}
 	u32 number;
 	const int there = ext2_find_in(e, &t->dir, t->name, length, &number, &t->place);
@@ -185,8 +191,11 @@ static bool can_change(const ext2_file *file){
 }
 
 // Get an inode for something new
-static vfs_file_status make(ext2_disk *e, struct target *t, u16 mode){
-	const bool directory = (mode & MODE_TYPE) == MODE_DIR;
+static vfs_file_status make(ext2_disk *e, const vfs_file_ask *ask, struct target *t, u16 type, u16 mode){
+	const bool directory = (type == MODE_DIR);
+	if((ask->mode & VFS_MODE_KNOWN) && type != MODE_LINK){
+		mode = ask->mode & VFS_MODE_ALL;
+	}
 	const u32 number = ext2_new_inode(e, t->dir.number, directory);
 	if(number == 0){
 		return e->failed ? vfs_file_error : vfs_file_full;
@@ -195,13 +204,14 @@ static vfs_file_status make(ext2_disk *e, struct target *t, u16 mode){
 	t->file = (ext2_file){
 		.number = number,
 		.i = {
-			.mode = mode,
+			.mode = type | mode,
 			.links_count = directory ? 2 : 1,
 			.atime = now,
 			.ctime = now,
 			.mtime = now,
 		},
 	};
+	ext2_set_owner(&t->file, e->disk->user);
 	return vfs_file_ok;
 }
 
@@ -270,6 +280,9 @@ static vfs_file_status change_directory(ext2_disk *e, const vfs_file_ask *ask, s
 		if(!e->disk->writable || !can_change(&t->file) || !can_change(&t->dir)){
 			return vfs_file_read_only;
 		}
+		if(!ext2_can_remove(e, &t->dir, &t->file)){
+			return vfs_file_not_allowed;
+		}
 		const int empty = ext2_is_empty(e, &t->file);
 		if(empty != 1){
 			return (empty == 0) ? vfs_file_not_empty : vfs_file_error;
@@ -285,13 +298,16 @@ static vfs_file_status change_directory(ext2_disk *e, const vfs_file_ask *ask, s
 	if(!e->disk->writable || !can_change(&t->dir)){
 		return vfs_file_read_only;
 	}
+	if(!ext2_allowed(e, &t->dir, MAY_WRITE)){
+		return vfs_file_not_allowed;
+	}
 	if(!ext2_has_room(e, blocks_needed(e, 0) * 2) || t->dir.i.links_count >= LINK_MAX){
 		return vfs_file_full;
 	}
 	if(!ext2_mark(e)){
 		return vfs_file_error;
 	}
-	const vfs_file_status status = make(e, t, MODE_DIR | 0755);
+	const vfs_file_status status = make(e, ask, t, MODE_DIR, 0755);
 	if(status != vfs_file_ok){
 		return status;
 	}
@@ -318,6 +334,9 @@ static vfs_file_status change_file(ext2_disk *e, const vfs_file_ask *ask, struct
 	if(!e->disk->writable || (!is_new && !can_change(&t->file)) || (changes_dir && !can_change(&t->dir))){
 		return vfs_file_read_only;
 	}
+	if((ask->flags & VFS_FILE_DELETE) ? !ext2_can_remove(e, &t->dir, &t->file) : !ext2_allowed(e, is_new ? &t->dir : &t->file, MAY_WRITE)){
+		return vfs_file_not_allowed;
+	}
 	if(ask->flags & VFS_FILE_DELETE){
 		return ext2_mark(e) ? delete(e, t) : vfs_file_error;
 	}
@@ -333,7 +352,7 @@ static vfs_file_status change_file(ext2_disk *e, const vfs_file_ask *ask, struct
 		return vfs_file_error;
 	}
 	if(is_new){
-		const vfs_file_status status = make(e, t, link ? MODE_LINK | 0777 : MODE_FILE | 0644);
+		const vfs_file_status status = make(e, ask, t, link ? MODE_LINK : MODE_FILE, link ? 0777 : 0644);
 		if(status != vfs_file_ok){
 			return status;
 		}
@@ -397,6 +416,10 @@ static vfs_file_status rename_file(ext2_disk *e, const vfs_file_ask *ask, struct
 	   || (to.exists && !can_change(&to.file))){
 		return vfs_file_read_only;
 	}
+	if(!ext2_can_remove(e, &from->dir, &from->file) || !ext2_allowed(e, &to.dir, MAY_WRITE)
+	   || (to.exists && !ext2_can_remove(e, &to.dir, &to.file))){
+		return vfs_file_not_allowed;
+	}
 	const bool moves = directory && to.dir.number != from->dir.number;
 	if(!ext2_has_room(e, blocks_needed(e, 0)) || (moves && to.dir.i.links_count >= LINK_MAX)){
 		return vfs_file_full;
@@ -429,15 +452,32 @@ static vfs_file_status rename_file(ext2_disk *e, const vfs_file_ask *ask, struct
 	return (ext2_remove_entry(e, &from->dir, &from->place) && ext2_write_inode(e, &from->file, false)) ? vfs_file_ok : vfs_file_error;
 }
 
-// Say when it was changed
-static vfs_file_status set_time(ext2_disk *e, const vfs_file_ask *ask, struct target *t){
+// Say when it was changed, or who can use it
+static vfs_file_status set_about(ext2_disk *e, const vfs_file_ask *ask, struct target *t){
 	if(!t->exists){
 		return vfs_file_not_found;
 	}
 	if(!e->disk->writable || !can_change(&t->file)){
 		return vfs_file_read_only;
 	}
-	t->file.i.mtime = ask->offset;
+	if(ask->flags & VFS_FILE_OWNER){
+		if(e->disk->user != 0){
+			return vfs_file_not_allowed;
+		}
+		ext2_set_owner(&t->file, ask->offset);
+	}else if(ask->flags & VFS_FILE_MODE){
+		if(!ext2_is_owner(e, &t->file)){
+			return vfs_file_not_allowed;
+		}
+		if(!ext2_is_link(&t->file)){ // (anyone can use those: it's where they go that matters)
+			t->file.i.mode = (t->file.i.mode & MODE_TYPE) | (ask->offset & VFS_MODE_ALL);
+		}
+	}else{
+		if(!ext2_is_owner(e, &t->file) && !ext2_allowed(e, &t->file, MAY_WRITE)){
+			return vfs_file_not_allowed;
+		}
+		t->file.i.mtime = ask->offset;
+	}
 	t->file.i.ctime = time(NULL);
 	return (ext2_mark(e) && ext2_write_inode(e, &t->file, false)) ? vfs_file_ok : vfs_file_error;
 }
@@ -446,20 +486,20 @@ vfs_file_status ext2_write(fs_disk *disk, const vfs_file_ask *ask, u64 *size){
 	static struct target t;
 	ext2_disk *e = disk->fs;
 	const bool renames = (ask->flags & VFS_FILE_RENAME) != 0;
-	const bool sets_time = (ask->flags & VFS_FILE_TIME) != 0;
-	const bool directory = renames || sets_time || (ask->flags & VFS_FILE_DIRECTORY) != 0; // (it could be one)
+	const bool sets = (ask->flags & (VFS_FILE_TIME | VFS_FILE_MODE | VFS_FILE_OWNER)) != 0;
+	const bool directory = renames || sets || (ask->flags & VFS_FILE_DIRECTORY) != 0; // (it could be one)
 	e->changing = false;
 	vfs_file_status status = find_target(e, ask->path, directory, &t);
 	if(status == vfs_file_ok){
-		status = renames ? rename_file(e, ask, &t) : sets_time ? set_time(e, ask, &t) : directory ? change_directory(e, ask, &t) : change_file(e, ask, &t, size);
-	}else if(sets_time && status == vfs_file_exists){
+		status = renames ? rename_file(e, ask, &t) : sets ? set_about(e, ask, &t) : directory ? change_directory(e, ask, &t) : change_file(e, ask, &t, size);
+	}else if(sets && status == vfs_file_exists){
 		status = vfs_file_ok; // (nobody sees when the root one was)
 	}else if(directory && status == vfs_file_exists && (renames || (ask->flags & VFS_FILE_DELETE))){
 		status = vfs_file_bad_name; // (the root one always stays)
 	}
 	// What's written to a file that's there already can wait for ext2_tidy, as usually there's more to come. If the
 	// computer stops before that, what was added to the file is lost, but nothing else is
-	const bool only_data = (!directory || sets_time) && t.exists && (ask->flags & (VFS_FILE_DELETE | VFS_FILE_TRUNCATE)) == 0;
+	const bool only_data = (!directory || sets) && t.exists && (ask->flags & (VFS_FILE_DELETE | VFS_FILE_TRUNCATE)) == 0;
 	if(e->changing && !(only_data && status == vfs_file_ok) && !ext2_flush(e)){
 		status = vfs_file_error;
 	}

@@ -6,8 +6,6 @@
 // A driver for ext2, which Linux has. ext3 and ext4 are only for us if they don't have anything
 // that we'd get wrong: an ext3 that was finished with properly can be written to as well
 
-// TODO: files have owners, and who can use them, but we don't look at that. (What we make is root's)
-
 #include "ext2.h"
 
 int main(void){
@@ -23,6 +21,7 @@ int main(void){
 		.write = ext2_write,
 		.tidy = ext2_tidy,
 		.links = true,
+		.owners = true,
 	};
 	return fs_driver_main(&driver);
 }
