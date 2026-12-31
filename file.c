@@ -243,12 +243,9 @@ static vfs_file_status make(ext2_disk *e, const vfs_file_ask *ask, struct target
 	return status;
 }
 
-// Take it out of its directory, and free what it has if that was its last name
-static vfs_file_status delete(ext2_disk *e, struct target *t){
+// It's not in its directory any more, so free what it has if that was its last name
+static vfs_file_status release(ext2_disk *e, struct target *t){
 	const bool directory = ext2_is_dir(&t->file);
-	if(!ext2_remove_entry(e, &t->dir, &t->place) || !ext2_flush(e)){
-		return vfs_file_error;
-	}
 	t->file.i.links_count = directory ? 0 : t->file.i.links_count - 1;
 	t->file.i.ctime = time(NULL);
 	if(t->file.i.links_count > 0){
@@ -270,6 +267,10 @@ static vfs_file_status delete(ext2_disk *e, struct target *t){
 	}
 	ext2_free_inode(e, t->file.number, directory);
 	return vfs_file_ok;
+}
+
+static vfs_file_status delete(ext2_disk *e, struct target *t){
+	return (ext2_remove_entry(e, &t->dir, &t->place) && ext2_flush(e)) ? release(e, t) : vfs_file_error;
 }
 
 static vfs_file_status change_directory(ext2_disk *e, const vfs_file_ask *ask, struct target *t){
@@ -389,9 +390,9 @@ static vfs_file_status change_file(ext2_disk *e, const vfs_file_ask *ask, struct
 }
 
 // Give it a name in another directory (or the same one), and then take out the old one. If the computer
-// stops between those it has both, and nothing's lost
+// stops between those it has both, and nothing's lost. (With a journal, it does them both at once)
 static vfs_file_status rename_file(ext2_disk *e, const vfs_file_ask *ask, struct target *from){
-	static struct target to;
+	static struct target to, old;
 	const char *path = ask->data;
 	if(ask->count == 0 || ask->count > VFS_PATH_MAX || path[ask->count - 1] != '\0'){
 		return vfs_file_bad_name;
@@ -430,13 +431,12 @@ static vfs_file_status rename_file(ext2_disk *e, const vfs_file_ask *ask, struct
 	if(!ext2_mark(e)){
 		return vfs_file_error;
 	}
-	if(to.exists){
-		status = delete(e, &to);
-		if(status == vfs_file_ok){
-			status = find_target(e, path, directory, &to);
-		}
-		if(status != vfs_file_ok){
-			return status;
+	// (what the old one had goes last. That can be in more than one part, and by then the name has to be this file's)
+	const bool replaces = to.exists;
+	if(replaces){
+		old = to;
+		if(!ext2_remove_entry(e, &to.dir, &to.place) || !ext2_flush(e) || find_target(e, path, directory, &to) != vfs_file_ok){
+			return vfs_file_error;
 		}
 	}
 	to.dir.i.links_count += moves; // (for its "..")
@@ -452,11 +452,15 @@ static vfs_file_status rename_file(ext2_disk *e, const vfs_file_ask *ask, struct
 	}
 	from->dir.i.links_count -= moves;
 	from->file.i.ctime = time(NULL);
-	return (ext2_remove_entry(e, &from->dir, &from->place) && ext2_write_inode(e, &from->file, false)) ? vfs_file_ok : vfs_file_error;
+	if(!ext2_remove_entry(e, &from->dir, &from->place) || !ext2_write_inode(e, &from->file, false)){
+		return vfs_file_error;
+	}
+	return (replaces && ext2_flush(e)) ? release(e, &old) : replaces ? vfs_file_error : vfs_file_ok;
 }
 
 // Say when it was changed, or who can use it
 static vfs_file_status set_about(ext2_disk *e, const vfs_file_ask *ask, struct target *t){
+	ext2_has_room(e, 1); // (it could need one, and then it's too late to wait for those that were freed)
 	if(!t->exists){
 		return vfs_file_not_found;
 	}
@@ -525,7 +529,9 @@ vfs_file_status ext2_write(fs_disk *disk, const vfs_file_ask *ask, u64 *size){
 	// What's written to a file that's there already can wait for ext2_tidy, as usually there's more to come. If the
 	// computer stops before that, what was added to the file is lost, but nothing else is
 	const bool only_data = (!directory || sets) && t.exists && (ask->flags & (VFS_FILE_DELETE | VFS_FILE_TRUNCATE)) == 0;
-	if(e->changing && !(only_data && status == vfs_file_ok) && !ext2_flush(e)){
+	// (with a journal it all waits, and then it all happens at once)
+	const bool waits = only_data && status == vfs_file_ok;
+	if(e->changing && status != vfs_file_error && !((e->journal != NULL) ? ext2_end_change(e) : (waits || ext2_flush(e)))){
 		status = vfs_file_error;
 	}
 	if(status == vfs_file_error && e->changing){

@@ -250,6 +250,10 @@ bool ext2_free_blocks(ext2_disk *e, ext2_file *file){
 	const u32 mode = file->i.mode & MODE_TYPE;
 	// (a short link has where it goes there instead, and devices have their numbers)
 	const bool used = (mode == MODE_FILE || mode == MODE_DIR || (mode == MODE_LINK && !is_short(e, file)));
+	if(used && e->journal != NULL){
+		ext2_set_size(e, file, 0);
+		return ext2_trim(e, file) && ext2_write_inode(e, file, false);
+	}
 	if(used){
 		memset(file->i.block, 0, sizeof(file->i.block));
 		file->i.blocks = attributes;
@@ -279,12 +283,16 @@ static u32 trim_tree(ext2_disk *e, u32 *number, int levels, u64 start, u64 keep)
 	if(*number == 0 || start + ((levels > 0) ? part * each : 1) <= keep){
 		return 0;
 	}
-	for(u32 i = 0; levels > 0 && i < each && !e->failed; i++){
+	// (from the end, so that what's left makes sense if it has to stop)
+	for(u32 i = each; levels > 0 && i-- > 0 && !e->failed; ){
 		u8 *numbers = ext2_get(e, *number); // (it might not be there after each one)
 		if(numbers == NULL){
 			return freed;
 		}
 		const u32 was = ((u32 *)numbers)[i];
+		if(was == 0){
+			continue;
+		}
 		u32 now = was;
 		freed += trim_tree(e, &now, levels - 1, start + i * part, keep);
 		if(now != was){
@@ -295,8 +303,11 @@ static u32 trim_tree(ext2_disk *e, u32 *number, int levels, u64 start, u64 keep)
 			((u32 *)numbers)[i] = now;
 			ext2_changed(e, numbers);
 		}
+		if(ext2_is_full(e)){
+			return freed;
+		}
 	}
-	if(start >= keep && !e->failed){
+	if(start >= keep && !e->failed && !ext2_is_full(e)){
 		ext2_free_block(e, *number);
 		*number = 0;
 		freed++;
@@ -304,20 +315,41 @@ static u32 trim_tree(ext2_disk *e, u32 *number, int levels, u64 start, u64 keep)
 	return freed;
 }
 
-bool ext2_trim(ext2_disk *e, ext2_file *file){
-	const u32 each = e->block_size / sizeof(u32), in_last = ext2_size(file) % e->block_size;
-	const u64 keep = (ext2_size(file) + e->block_size - 1) / e->block_size;
-	u64 start = DIRECT_BLOCKS, size = each;
-	u32 freed = 0;
-	for(u32 i = 0; i < DIRECT_BLOCKS + LEVELS && !e->failed; i++){
-		const int levels = (i < DIRECT_BLOCKS) ? 0 : i - DIRECT_BLOCKS + 1;
-		freed += trim_tree(e, &file->i.block[i], levels, (levels == 0) ? i : start, keep);
-		if(levels > 0){
-			start += size;
-			size *= each;
-		}
+static void trim_all(ext2_disk *e, ext2_file *file, u64 keep){
+	const u32 each = e->block_size / sizeof(u32);
+	u64 start[DIRECT_BLOCKS + LEVELS], size = each;
+	for(u32 i = 0; i < DIRECT_BLOCKS + LEVELS; i++){
+		start[i] = (i <= DIRECT_BLOCKS) ? i : start[i - 1] + size;
+		size *= (i > DIRECT_BLOCKS) ? each : 1;
 	}
-	file->i.blocks -= freed * (e->block_size / 512);
+	for(u32 i = DIRECT_BLOCKS + LEVELS; i-- > 0 && !e->failed && !ext2_is_full(e); ){
+		const int levels = (i < DIRECT_BLOCKS) ? 0 : i - DIRECT_BLOCKS + 1;
+		file->i.blocks -= trim_tree(e, &file->i.block[i], levels, start[i], keep) * (e->block_size / 512);
+	}
+}
+
+bool ext2_trim(ext2_disk *e, ext2_file *file){
+	const u32 in_last = ext2_size(file) % e->block_size;
+	const u64 keep = (ext2_size(file) + e->block_size - 1) / e->block_size;
+	const u32 dtime = file->i.dtime;
+	bool added = false;
+	trim_all(e, file, keep);
+	while(!e->failed && ext2_is_full(e)){
+		// It's too much to do at once. So if the computer stops between these, the disk has to say that it isn't finished
+		if(!added && e->super.last_orphan != file->number){
+			file->i.dtime = e->super.last_orphan;
+			e->super.last_orphan = file->number;
+			added = true;
+		}
+		if(!ext2_write_inode(e, file, false) || !ext2_commit(e)){
+			return false;
+		}
+		trim_all(e, file, keep);
+	}
+	if(added){
+		e->super.last_orphan = file->i.dtime;
+		file->i.dtime = dtime;
+	}
 	// (if it's made longer again, what's after the end has to be 0)
 	const u32 last = (in_last != 0 && !e->failed) ? ext2_find_block(e, file, keep - 1) : 0;
 	static u8 data[BLOCK_MAX];

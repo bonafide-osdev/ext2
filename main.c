@@ -3,8 +3,8 @@
 // is copyright 2008 Scott Parlane, ALL RIGHTS RESERVED
 // this code is covered by the BGL (BFOS Global License)
 
-// A driver for ext2, which Linux has, and ext3. (What's in an ext3's journal is used if it wasn't finished with, but we don't write
-// to it yet: it's empty while we have the disk.) An ext4 is only for us if it doesn't have anything that we'd get wrong
+// A driver for ext2, which Linux has, and ext3. (See journal.c for its journal.) An ext4 is only for us if it
+// doesn't have anything that we'd get wrong
 
 #include "ext2.h"
 

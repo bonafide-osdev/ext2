@@ -5,6 +5,8 @@
 
 // Which blocks and inodes are used. Each group has a bitmap of its own for both of them
 
+#include "string.h"
+
 #include "ext2.h"
 
 bool ext2_is_block(const ext2_disk *e, u32 block){
@@ -20,12 +22,19 @@ static u32 blocks_in(const ext2_disk *e, u32 group){
 	return (left < e->super.blocks_per_group) ? left : e->super.blocks_per_group;
 }
 
-bool ext2_has_room(const ext2_disk *e, u32 blocks){
+static bool has_free(const ext2_disk *e, u32 blocks){
 	u32 count = 0;
 	for(u32 i = 0; i < e->group_count && count < blocks; i++){
 		count += e->groups[i].free_blocks_count;
 	}
 	return count >= blocks;
+}
+
+bool ext2_has_room(ext2_disk *e, u32 blocks){
+	if(has_free(e, blocks)){
+		return true;
+	}
+	return e->journal != NULL && e->journal->freed_count > 0 && ext2_commit(e) && has_free(e, blocks);
 }
 
 // Set the first bit that isn't, from start (and then before it). Returns which, or NOTHING
@@ -90,16 +99,55 @@ u32 ext2_new_block(ext2_disk *e, u32 near){
 	return 0;
 }
 
+static void free_now(ext2_disk *e, u32 block){
+	const u32 at = block - e->super.first_data_block, group = at / e->super.blocks_per_group;
+	if(clear_bit(e, e->groups[group].block_bitmap, at % e->super.blocks_per_group)){
+		e->groups[group].free_blocks_count++;
+		group_changed(e, group);
+	}
+}
+
+// If the computer stops before the journal has this, whatever has that block now still needs what's in it. So it has to look like
+// it's used until then
+static void free_later(ext2_disk *e, u32 block){
+	ext2_journal *j = e->journal;
+	const u32 group = (block - e->super.first_data_block) / e->super.blocks_per_group;
+	freed_blocks *last = &j->freed[(j->freed_count > 0) ? j->freed_count - 1 : 0];
+	j->freed_groups += !j->in_group[group];
+	j->in_group[group] = true;
+	if(j->freed_count > 0 && last->first + last->count == block){
+		last->count++;
+	}else if(j->freed_count > 0 && last->first == block + 1){
+		last->first--;
+		last->count++;
+	}else if(j->freed_count < FREED_MAX){
+		j->freed[j->freed_count++] = (freed_blocks){ block, 1 };
+	}else{
+		ext2_damaged(e, "too many blocks were freed at once"); // (ext2_is_full makes sure that it doesn't happen)
+	}
+}
+
+void ext2_free_waiting(ext2_disk *e){
+	ext2_journal *j = e->journal;
+	for(u32 i = 0; i < j->freed_count; i++){
+		for(u32 n = 0; n < j->freed[i].count && !e->failed; n++){
+			free_now(e, j->freed[i].first + n);
+		}
+	}
+	j->freed_count = j->freed_groups = 0;
+	memset(j->in_group, 0, e->group_count * sizeof(bool));
+}
+
 void ext2_free_block(ext2_disk *e, u32 block){
 	if(!ext2_is_block(e, block)){
 		ext2_damaged(e, "it uses a block that isn't there");
 		return;
 	}
-	const u32 at = block - e->super.first_data_block, group = at / e->super.blocks_per_group;
 	ext2_forget(e, block);
-	if(clear_bit(e, e->groups[group].block_bitmap, at % e->super.blocks_per_group)){
-		e->groups[group].free_blocks_count++;
-		group_changed(e, group);
+	if(e->journal != NULL){
+		free_later(e, block);
+	}else{
+		free_now(e, block);
 	}
 }
 

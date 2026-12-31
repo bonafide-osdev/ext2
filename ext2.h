@@ -167,6 +167,9 @@ _Static_assert(sizeof(ext2_group) == 32, "a group descriptor is 32 bytes");
 
 #define BLOCK_MAX 4096
 #define CACHED 32
+#define CACHED_JOURNAL 256 // (with a journal, those that have been changed stay until they're all written to it)
+#define CHANGED_MAX 128 // when that is, if nothing else says so first
+#define FREED_MAX 1024
 #define NOTHING 0xFFFFFFFF // what a block's number is if we couldn't find it
 
 // The order to write them in, so that nothing on the disk is about something that isn't there yet if the computer
@@ -181,6 +184,24 @@ typedef struct {
 	u8 *data;
 } cached_block;
 
+// Blocks that have been freed. Until the disk says so, they can't be used for something else
+typedef struct {
+	u32 first, count;
+} freed_blocks;
+
+// An ext3's journal, while we have the disk. (We only use the start of it, as it's empty again after each time)
+#define JOURNAL_USED (CACHED_JOURNAL * 2 + 16)
+typedef struct {
+	u32 blocks[JOURNAL_USED]; // where they are. The first has what it says about itself
+	u32 first; // the number (in the journal) of the one after that
+	u32 sequence; // of the next change
+	u32 most; // CHANGED_MAX
+	freed_blocks freed[FREED_MAX];
+	u32 freed_count;
+	u32 freed_groups; // how many groups they're in
+	bool in_group[]; // and which
+} ext2_journal;
+
 typedef struct {
 	fs_disk *disk;
 	ext2_super super;
@@ -192,7 +213,9 @@ typedef struct {
 	bool changing; // are we in the middle of it ?
 	bool marked; // does the disk say that we haven't ?
 	bool failed; // did something go wrong that we can't undo ?
-	cached_block cache[CACHED]; // (not of what's in files)
+	cached_block *cache; // (not of what's in files)
+	u32 cached;
+	ext2_journal *journal; // NULL: there isn't one, or we can't write to it
 	u32 uses;
 } ext2_disk;
 
@@ -214,6 +237,8 @@ bool ext2_is_ours(const fs_disk *disk, const void *data, char label[16]);
 bool ext2_start(fs_disk *disk);
 bool ext2_tidy(fs_disk *disk);
 bool ext2_mark(ext2_disk *e); // we're about to change something
+void ext2_count_free(ext2_disk *e); // the superblock says how much there is
+u32 ext2_group_blocks(const ext2_disk *e); // how many blocks say where the groups are
 void ext2_damaged(ext2_disk *e, const char *what); // it isn't how it should be, so don't write to it
 
 // cache.c
@@ -222,7 +247,9 @@ u8 *ext2_get(ext2_disk *e, u32 block);
 u8 *ext2_get_new(ext2_disk *e, u32 block); // the same, but it's all 0
 void ext2_changed(ext2_disk *e, const u8 *data); // it needs to be written
 void ext2_changed_inodes(ext2_disk *e, const u8 *data); // the same, for one that has inodes
-bool ext2_flush(ext2_disk *e); // write them all, in order
+// Write them all, in order. (It doesn't do anything if there's a journal: they're all changed at once)
+bool ext2_flush(ext2_disk *e);
+bool ext2_make_cache(ext2_disk *e, u32 count);
 void ext2_forget(ext2_disk *e, u32 block); // it's not one of those any more (0: none of them are)
 // Blocks that are part of files. from is NULL: it's all 0
 bool ext2_read_blocks(ext2_disk *e, u32 block, u32 count, void *to);
@@ -234,11 +261,21 @@ bool ext2_replay(ext2_disk *e);
 // Then finish with the files that were being deleted, or made shorter. false: it's damaged
 bool ext2_finish_orphans(ext2_disk *e);
 
+bool ext2_open_journal(ext2_disk *e); // it's all right, so use it from now on. false: we can't
+bool ext2_begin_journal(ext2_disk *e); // it's about to be used
+bool ext2_commit(ext2_disk *e); // everything that's been changed is on the disk after this, or none of it
+bool ext2_end_journal(ext2_disk *e); // it's empty now
+// Has so much been changed that it has to be written before there's more ?
+bool ext2_is_full(const ext2_disk *e);
+// What was asked for has been done
+bool ext2_end_change(ext2_disk *e);
+
 // alloc.c
 bool ext2_is_block(const ext2_disk *e, u32 block); // could it be part of a file ?
-bool ext2_has_room(const ext2_disk *e, u32 blocks);
+bool ext2_has_room(ext2_disk *e, u32 blocks); // (only between changes, as it could have to commit)
 u32 ext2_new_block(ext2_disk *e, u32 near); // 0: there aren't any
 void ext2_free_block(ext2_disk *e, u32 block);
+void ext2_free_waiting(ext2_disk *e); // those that were waiting for the journal
 u32 ext2_new_inode(ext2_disk *e, u32 parent, bool directory);
 void ext2_free_inode(ext2_disk *e, u32 number, bool directory);
 

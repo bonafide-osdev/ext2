@@ -276,6 +276,45 @@ def try_others(program, work):
     expect("an orphan that isn't there", d, READONLY)
 
 
+def try_changes(program, work, seed):
+    """The computer stops somewhere in the middle of a lot of changes. Then Linux has to agree with us about what's there, and nothing that
+    was safe can be lost."""
+    r = random.Random(seed)
+    path, log = f"{work}/changes{seed}.img", f"{work}/changes{seed}.log"
+    block = r.choice([1024, 1024, 4096])
+    if os.path.exists(path):
+        os.unlink(path)
+    with open(path, "wb") as f:
+        f.truncate((r.choice([3, 8]) if block == 1024 else 24) << 20)
+    # (small groups, so there are more of them to change)
+    run("mke2fs", "-q", "-F", "-t", "ext3", "-O", "^resize_inode,^dir_index", "-b", str(block), "-g", str(r.choice([1024, 8192]) if block == 1024 else 32768),
+        "-J", "size=1" if block == 1024 else "size=4", path)
+    writes, most = r.randrange(1, 3000), r.choice([1, 8, 20, 128])
+    what = f"changes {seed} (stopped after {writes} writes, at most {most} at once)"
+
+    def look(command, ok):
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        if done.returncode not in ok or "WRONG" in done.stdout:
+            raise SystemExit(f"{what}: {command[0]}: {done.returncode}\n{done.stdout}{done.stderr[-3000:]}")
+        return done.stdout
+    look([program, path, "change", str(seed * 2 + 1), str(writes), str(most), log], (STOPPED,))
+    theirs = path + ".theirs"
+    shutil.copy(path, theirs)
+    look(["e2fsck", "-E", "journal_only", "-y", theirs], (0, 1))
+    # (-p would do the files that weren't finished with too: that's all that it should find)
+    look(["e2fsck", "-p", theirs], (0, 1))
+    look(["e2fsck", "-fn", theirs], (0,))
+    look([program, theirs, "check", str(seed * 2 + 1), log], (0,))
+    if r.random() < 0.5:
+        look([program, path, str(r.randrange(60))], (0, STOPPED))
+    look([program, path], (0,))
+    look(["e2fsck", "-fn", path], (0,))
+    found = look([program, path, "check", str(seed * 2 + 1), log], (0,))
+    for left in (path, theirs, log):
+        os.unlink(left)
+    return found
+
+
 def try_damaged(program, work, seed):
     """Something in it is wrong. It doesn't matter what we make of it, as long as it ends, and nothing's used that isn't there."""
     r = random.Random(seed)
@@ -304,9 +343,11 @@ def main():
         try_orphans(program, work, block)
     for i in range(count):
         try_random(program, work, seed * 10000 + i)
+    for i in range(count * 3):
+        try_changes(program, work, seed * 10000 + i)
     for i in range(count // 6):
         try_damaged(program, work, seed * 10000 + i)
-    print(f"{count} journals, all the same as e2fsck's")
+    print(f"{count} journals, all the same as e2fsck's, and {count * 3} times that it stopped while it was writing")
     print("PASS")
 
 

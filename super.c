@@ -78,7 +78,7 @@ static bool write_super(ext2_disk *e){
 	return fs_disk_write(disk, SUPER_AT / size, count, first);
 }
 
-static u32 group_blocks(const ext2_disk *e){
+u32 ext2_group_blocks(const ext2_disk *e){
 	return (e->group_count * sizeof(ext2_group) + e->block_size - 1) / e->block_size;
 }
 
@@ -89,7 +89,7 @@ static bool read_again(ext2_disk *e){
 	return read_super(e) && check_super(s, e->disk) && s->log_block_size == old.log_block_size && s->blocks_count == old.blocks_count
 		&& s->inodes_count == old.inodes_count && s->inodes_per_group == old.inodes_per_group && s->blocks_per_group == old.blocks_per_group
 		&& s->rev_level == old.rev_level && s->inode_size == old.inode_size
-		&& ext2_read_blocks(e, s->first_data_block + 1, group_blocks(e), e->groups);
+		&& ext2_read_blocks(e, s->first_data_block + 1, ext2_group_blocks(e), e->groups);
 }
 
 // It has a journal that has to be used first
@@ -105,7 +105,6 @@ static bool recover(ext2_disk *e){
 	return write_super(e) && fs_disk_sync(e->disk);
 }
 
-
 static bool check_groups(const ext2_disk *e){
 	const u32 table = ((u64)e->super.inodes_per_group * e->inode_size + e->block_size - 1) / e->block_size;
 	for(u32 i = 0; i < e->group_count; i++){
@@ -119,7 +118,11 @@ static bool check_groups(const ext2_disk *e){
 }
 
 static void stop(ext2_disk *e){
-	free(e->cache[0].data);
+	if(e->cache != NULL){
+		free(e->cache[0].data);
+	}
+	free(e->cache);
+	free(e->journal);
 	free(e->groups);
 	free(e->groups_changed);
 	free(e);
@@ -139,17 +142,12 @@ bool ext2_start(fs_disk *disk){
 	e->block_size = 1024u << s->log_block_size;
 	e->inode_size = (s->rev_level == REV_OLD) ? OLD_INODE_SIZE : s->inode_size;
 	e->group_count = s->inodes_count / s->inodes_per_group;
-	e->groups = malloc((size_t)group_blocks(e) * e->block_size);
-	e->groups_changed = calloc(group_blocks(e), sizeof(bool));
-	u8 *cache = malloc((size_t)CACHED * e->block_size);
-	e->cache[0].data = cache;
-	if(e->groups == NULL || e->groups_changed == NULL || cache == NULL
-	   || !ext2_read_blocks(e, s->first_data_block + 1, group_blocks(e), e->groups)){
+	e->groups = malloc((size_t)ext2_group_blocks(e) * e->block_size);
+	e->groups_changed = calloc(ext2_group_blocks(e), sizeof(bool));
+	if(e->groups == NULL || e->groups_changed == NULL || !ext2_make_cache(e, CACHED)
+	   || !ext2_read_blocks(e, s->first_data_block + 1, ext2_group_blocks(e), e->groups)){
 		stop(e);
 		return false;
-	}
-	for(size_t i = 0; i < CACHED; i++){
-		e->cache[i].data = cache + i * e->block_size;
 	}
 	if(!check_groups(e)){
 		printf("EXT2: its groups don't make sense\n");
@@ -172,7 +170,11 @@ bool ext2_start(fs_disk *disk){
 		disk->writable = false;
 	}
 	disk->fs = e;
-	if(disk->writable && s->rev_level != REV_OLD && (s->feature_compat & COMPAT_JOURNAL) && s->last_orphan != 0){
+	const bool has_journal = s->rev_level != REV_OLD && (s->feature_compat & COMPAT_JOURNAL);
+	if(disk->writable && has_journal && !ext2_open_journal(e)){
+		printf("EXT2: so it's used without its journal\n");
+	}
+	if(disk->writable && has_journal && s->last_orphan != 0){
 		ext2_finish_orphans(e); // (it's read-only if that doesn't work)
 	}
 	printf("EXT2: found '%.16s', with %u blocks of %u bytes in %u groups\n", (s->rev_level == REV_OLD) ? "" : s->volume_name,
@@ -186,8 +188,12 @@ bool ext2_mark(ext2_disk *e){
 	if(e->marked){
 		return true;
 	}
-	e->super.state &= ~STATE_VALID;
 	e->marked = true;
+	if(e->journal != NULL){
+		e->super.feature_incompat |= INCOMPAT_RECOVER;
+		return write_super(e) && fs_disk_sync(e->disk) && ext2_begin_journal(e);
+	}
+	e->super.state &= ~STATE_VALID;
 	return write_super(e) && fs_disk_sync(e->disk);
 }
 
@@ -195,17 +201,31 @@ void ext2_damaged(ext2_disk *e, const char *what){
 	if(!e->failed){
 		printf("EXT2: %s, so the disk is damaged. It's read-only until e2fsck has fixed it\n", what);
 	}
-	e->failed = true;
-	if(e->disk->writable){
-		// (what's waiting to be written is from before that, unless it's part of a change)
-		if(!e->changing){
+	// (what's waiting to be written is from before that, unless it's part of a change)
+	if(e->disk->writable && !e->failed && !e->changing){
+		if(e->journal != NULL){
+			ext2_commit(e); // (this doesn't come back here to do it again, as it's a change too)
+		}else{
 			ext2_flush(e);
 		}
+	}
+	e->failed = true;
+	if(e->disk->writable && (e->journal == NULL || read_super(e))){ // (what we have could be part of what won't be written)
 		// (so others know too)
 		e->super.state = (e->super.state & ~STATE_VALID) | STATE_ERRORS;
 		write_super(e);
 	}
 	e->disk->writable = false;
+}
+
+void ext2_count_free(ext2_disk *e){
+	ext2_super *s = &e->super;
+	s->free_blocks_count = s->free_inodes_count = 0;
+	for(u32 i = 0; i < e->group_count; i++){
+		s->free_blocks_count += e->groups[i].free_blocks_count;
+		s->free_inodes_count += e->groups[i].free_inodes_count;
+	}
+	s->wtime = time(NULL);
 }
 
 bool ext2_tidy(fs_disk *disk){
@@ -216,13 +236,17 @@ bool ext2_tidy(fs_disk *disk){
 	if(e->failed || !disk->writable || !ext2_flush(e)){
 		return false;
 	}
-	ext2_super *s = &e->super;
-	s->free_blocks_count = s->free_inodes_count = 0;
-	for(u32 i = 0; i < e->group_count; i++){
-		s->free_blocks_count += e->groups[i].free_blocks_count;
-		s->free_inodes_count += e->groups[i].free_inodes_count;
+	if(e->journal != NULL){
+		if(!ext2_commit(e) || !ext2_end_journal(e)){
+			return false;
+		}
+		e->super.feature_incompat &= ~INCOMPAT_RECOVER;
+		e->marked = false;
+		return write_super(e);
 	}
-	for(u32 i = 0; i < group_blocks(e); i++){
+	const ext2_super *s = &e->super;
+	ext2_count_free(e);
+	for(u32 i = 0; i < ext2_group_blocks(e); i++){
 		if(e->groups_changed[i]){
 			if(!ext2_write_blocks(e, s->first_data_block + 1 + i, 1, (const u8 *)e->groups + (size_t)i * e->block_size)){
 				return false;
@@ -234,8 +258,7 @@ bool ext2_tidy(fs_disk *disk){
 	if(!fs_disk_sync(disk)){
 		return false;
 	}
-	s->state |= STATE_VALID;
-	s->wtime = time(NULL);
+	e->super.state |= STATE_VALID;
 	e->marked = false;
 	return write_super(e);
 }
